@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Statement Tracker</title>
+<meta name="theme-color" content="#f3eee2">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Tracker">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon-192.png">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="stylesheet" href="/style.css?v=23">
+</head>
+<body data-nav="left">
+<div id="login" class="login" hidden>
+  <form id="loginForm" class="login-card">
+    <h1>Statement Tracker</h1>
+    <p class="muted">Sign in to see your cards and spending.</p>
+    <label for="un">Username</label>
+    <input id="un" autocomplete="username" autocapitalize="none" required>
+    <label for="pw" style="margin-top:10px">Password</label>
+    <input id="pw" type="password" autocomplete="current-password" required>
+    <p class="small muted" style="margin:8px 0 0">First time? Use the setup code from your server as the password. You'll choose your own next.</p>
+    <p id="loginErr" class="err" role="alert"></p>
+    <button class="btn primary" type="submit">Sign in</button>
+  </form>
+</div>
+<div id="setpw" class="login" hidden>
+  <form id="setpwForm" class="login-card">
+    <h1>Choose your password</h1>
+    <p class="muted">Pick one only you know. At least 8 characters.</p>
+    <label for="np1">New password</label>
+    <input id="np1" type="password" autocomplete="new-password" minlength="8" required>
+    <label for="np2" style="margin-top:10px">Type it again</label>
+    <input id="np2" type="password" autocomplete="new-password" minlength="8" required>
+    <p id="setpwErr" class="err" role="alert"></p>
+    <button class="btn primary" type="submit">Save and continue</button>
+  </form>
+</div>
+<div id="shell" class="shell" hidden>
+  <nav id="nav" class="nav" aria-label="Main">
+    <div class="brand">Statement Tracker</div>
+    <a href="#home" data-tab="home"><span class="ic">&#9673;</span><span>Home</span></a>
+    <a href="#months" data-tab="months"><span class="ic">&#9776;</span><span>Months</span></a>
+    <a href="#import" data-tab="import"><span class="ic">&#8682;</span><span>Import statements</span></a>
+    <a href="#setup" data-tab="setup"><span class="ic">&#9881;</span><span>Setup</span></a>
+  </nav>
+  <div id="userbox" class="userbox" hidden><button type="button" id="ubtn" data-act="user-menu" aria-haspopup="true" aria-expanded="false"><span class="lead">Logged in as </span><strong id="uname"></strong> <span aria-hidden="true">▾</span></button>
+    <div id="umenu" class="umenu" hidden><a href="#account">Account settings</a><button type="button" data-act="logout">Log out</button></div></div>
+  <main id="main" tabindex="-1"></main>
+</div>
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+<script src="/app.js?v=23"></script>
+</body>
+</html>
