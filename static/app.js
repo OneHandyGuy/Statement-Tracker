@@ -47,19 +47,18 @@ function itemOptions(sel, withBlank) {
 
 // ---------------------------------------------------------------- appearance
 const PALETTES = {
-  forest: {name: 'Forest', dot: '#0f5c4d', light: {}, dark: {}},
-  ocean:  {name: 'Ocean',  dot: '#0b5394', light: {'--brand': '#0b5394', '--brand-soft': '#dbe9f7', '--bg': '#edf2f7'},
-           dark: {'--brand': '#6cb4f0', '--brand-ink': '#06182b', '--brand-soft': '#1b3350', '--bg': '#0f1824', '--surface': '#17232f', '--line': '#2a3b4c'}},
-  plum:   {name: 'Plum',   dot: '#6a2c91', light: {'--brand': '#6a2c91', '--brand-soft': '#ecdff5', '--bg': '#f3eff6'},
-           dark: {'--brand': '#c598e8', '--brand-ink': '#1d0b2b', '--brand-soft': '#3a2650', '--bg': '#181220', '--surface': '#221a2b', '--line': '#3a2d48'}},
-  sunset: {name: 'Sunset', dot: '#b5471b', light: {'--brand': '#b5471b', '--brand-soft': '#fbe4d6', '--bg': '#f7f0ea'},
-           dark: {'--brand': '#f19a6b', '--brand-ink': '#2b1204', '--brand-soft': '#4a2a18', '--bg': '#1c1510', '--surface': '#271d17', '--line': '#44342a'}},
-  slate:  {name: 'Slate',  dot: '#37474f', light: {'--brand': '#37474f', '--brand-soft': '#e1e7ea', '--bg': '#eff1f2'},
-           dark: {'--brand': '#b0bec5', '--brand-ink': '#11181b', '--brand-soft': '#2c383d', '--bg': '#121719', '--surface': '#1b2327', '--line': '#2e3a40'}},
+  blue:   {name: 'Blue', dot: '#235aa8', light: {}, dark: {}},
+  purple: {name: 'Purple', dot: '#5b4fb3', light: {'--brand': '#5b4fb3', '--brand-soft': '#e6e3f2', '--brand2': '#9d94d6'}, dark: {'--brand': '#a69bf0', '--brand-ink': '#14102b', '--brand-soft': '#2a2640', '--brand2': '#c7c0f5'}},
+  teal:   {name: 'Teal', dot: '#1e7a82', light: {'--brand': '#1e7a82', '--brand-soft': '#dcebec', '--brand2': '#7fb9bd'}, dark: {'--brand': '#62cdd3', '--brand-ink': '#08262a', '--brand-soft': '#1f3436', '--brand2': '#9ce0e4'}},
+  green:  {name: 'Green', dot: '#3b7d3f', light: {'--brand': '#3b7d3f', '--brand-soft': '#e0eadb', '--brand2': '#8fbb8f'}, dark: {'--brand': '#8fd08f', '--brand-ink': '#0f2410', '--brand-soft': '#25352a', '--brand2': '#b4e2b4'}},
+  orange: {name: 'Orange', dot: '#b8601a', light: {'--brand': '#b8601a', '--brand-soft': '#f1e1d0', '--brand2': '#dba878'}, dark: {'--brand': '#f0a468', '--brand-ink': '#2b1404', '--brand-soft': '#3d2c1e', '--brand2': '#f5c39a'}},
+  rose:   {name: 'Rose', dot: '#b0476a', light: {'--brand': '#b0476a', '--brand-soft': '#f1dfe5', '--brand2': '#d89cb2'}, dark: {'--brand': '#f09bb8', '--brand-ink': '#2b0d17', '--brand-soft': '#3e252d', '--brand2': '#f5bfd1'}},
+  slate:  {name: 'Slate gray', dot: '#4f5b6b', light: {'--brand': '#4f5b6b', '--brand-soft': '#e2e5e9', '--brand2': '#9aa5b4'}, dark: {'--brand': '#a9b4c4', '--brand-ink': '#12161b', '--brand-soft': '#2a2f36', '--brand2': '#c8d0db'}},
+  white:  {name: 'White', dot: '#f1f3f5', light: {'--brand': '#2a2f36', '--brand-soft': '#e8e8e6', '--brand2': '#8b9097', '--bg': '#f8f8f6', '--surface': '#f8f8f6', '--line': '#dedcd6', '--track': '#e8e6e0'}, dark: {'--brand': '#f1f3f5', '--brand-ink': '#15181c', '--brand-soft': '#2c3036', '--brand2': '#c9ced4'}},
 };
-let THEME = {theme: 'forest', mode: 'auto'};
+let THEME = {theme: 'blue', mode: 'auto'};
 function applyTheme(theme, mode) {
-  theme = 'forest';
+  if (!PALETTES[theme]) theme = 'blue';
   if (!['auto', 'light', 'dark'].includes(mode)) mode = 'auto';
   THEME = {theme, mode};
   const dark = mode === 'dark' || (mode === 'auto' && window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches);
@@ -166,6 +165,7 @@ async function refresh() {            // redraw the page after a change, staying
 async function route() {
   const [tab, arg] = (location.hash.slice(1) || 'home').split('/');
   document.querySelectorAll('#nav a').forEach(a => a.classList.toggle('on', a.dataset.tab === tab));
+  if (tab !== 'setup') { const ns = $('#navsub'); if (ns) ns.innerHTML = ''; }
   const main = $('#main');
   try {
     if (tab === 'import') viewImport();
@@ -255,8 +255,8 @@ function fundBar(d) {
   const av = (lab, v, neg) => `<div><span class="gl">${lab}</span><span class="gv num ${neg && v !== null && v < 0 ? 'err' : ''}">${v === null || v === undefined ? '–' : money(v)}</span></div>`;
   const span = g.months ? `Averages over the last ${g.months} month${g.months === 1 ? '' : 's'}` : '';
   return `<div class="glance"><h2>Your money at a glance</h2>
-    ${hasFund ? `<button type="button" class="gfund" data-act="fund-toggle" aria-expanded="false"><span class="gl">Emergency fund</span><span class="fb"><i style="width:${(pct || 0).toFixed(1)}%"></i></span><span class="gt num">${txt} <span class="car" aria-hidden="true">▾</span></span></button>` : '<div></div>'}
-    <div><div class="gavg">${av('Income', g.income)}${av('Spending', g.spending)}${av('Savings', g.savings)}${av('Left over', g.left, true)}</div><p class="small muted" style="margin:8px 0 0">${span}</p></div></div>
+    ${hasFund ? `<button type="button" class="gfund" data-act="fund-toggle" aria-expanded="false"><span class="gl">Emergency fund</span><span class="fb"><i style="width:${(pct || 0).toFixed(1)}%"></i></span><span class="gt num">${txt}</span><span class="gdet">Details <span class="car" aria-hidden="true">▾</span></span></button>` : '<div></div>'}
+    <div><p class="small muted" style="margin:0 0 8px">${span}</p><div class="gavg">${av('Income', g.income)}${av('Spending', g.spending)}${av('Savings', g.savings)}${av('Left over', g.left, true)}</div></div></div>
     ${hasFund ? `<div class="fundfull" id="fundfull" hidden>${fundFull(d)}</div>` : ''}`;
 }
 function fundFull(d) {
@@ -279,7 +279,7 @@ async function monthBody(m, d) {
   const f = o.figures, w = o.wheels;
   const i1 = md.indexOf('<!--INC-->'), i2 = md.indexOf('<!--BYC-->'), i3 = md.indexOf('<!--REST-->');
   const flags = md.slice(0, md.indexOf('<div class="grid2"')), income = md.slice(i1 + 10, i2), rest = md.slice(i3 + 11);
-  const cards = o.cards.length ? o.cards.map(c => `<div class="line"><div class="l"><div class="t">${esc(c.card)}${c.account_last4 ? ' •••• ' + esc(c.account_last4) : ''}</div><div class="small muted">${c.due_date ? 'Due ' + esc(dlabel(c.due_date)) : 'No due date'}</div></div><div class="right"><div class="t num">${money(c.new_balance)}</div>${paidBtn('paid', c.id, m, c.paid)}</div></div>`).join('') : '<p class="muted small">No card statements for this month yet.</p>';
+  const cards = o.cards.length ? o.cards.map(c => `<div class="line"><div class="l"><div class="t">${esc(c.card)}${c.account_last4 ? ' •••• ' + esc(c.account_last4) : ''}</div><div class="small ${c.due_date && !c.paid ? 'duered' : 'muted'}">${c.due_date ? 'Due ' + esc(dlabel(c.due_date)) : 'No due date'}</div></div><div class="right"><div class="t num">${money(c.new_balance)}</div>${paidBtn('paid', c.id, m, c.paid)}</div></div>`).join('') : '<p class="muted small">No card statements for this month yet.</p>';
   const debs = o.debits.length ? o.debits.map(x => `<div class="line"><div class="l"><div class="t">${esc(x.name)}</div><div class="small muted">${x.day_of_month ? 'Around the ' + x.day_of_month + 'th' : 'Monthly'}</div><label class="pf">Paid from ${acctSelect(x.account_key, `data-act="debit-acct" data-id="${x.id}" aria-label="Paid from for ${esc(x.name)}"`)}</label></div><div class="right"><div class="t num">${money(x.amount)}</div>${paidBtn('dpaid', x.id, m, x.paid)}</div></div>`).join('') : '<p class="muted small">No bank debits set up. Add them in Setup.</p>';
   const byc = md.slice(md.indexOf('<!--BYC-->') + 10, i3).replace(/<\/div><\/div>\s*$/, '</div>');
   const dueLeft = o.cards.filter(c => !c.paid).reduce((a, c) => a + Math.max(0, c.new_balance), 0) + o.debits.filter(x => !x.paid).reduce((a, x) => a + x.amount, 0);
@@ -471,7 +471,7 @@ async function monthDetail(m, d) {
     <div class="line" style="border-top:2px solid var(--ink);margin-top:8px"><strong>All spending</strong><strong class="num">${money(d.sections.reduce((a, x) => a + x.total, 0))}</strong></div></div>`;
   const cards = Object.entries(d.cards).map(([k, v]) => `<div class="line"><span>${esc(k)}</span><strong class="num">${money(v)}</strong></div>`).join('');
   const sts = d.statements.map(s => `<div class="line"><div class="l"><div class="t">${esc(s.card)} •••• ${esc(s.account_last4 || '')}</div><div class="small muted">${esc(dlabel(s.period_start))} to ${esc(dlabel(s.period_end))} · balance ${money(s.new_balance)}</div></div>
-    <button class="btn sm danger" data-act="delstmt" data-id="${s.id}">Delete</button></div>`).join('');
+    <div class="row">${s.pdf_file ? `<a class="btn sm" href="/api/statements/${s.id}/pdf" target="_blank" rel="noopener">View statement</a>` : ''}<button class="btn sm danger" data-act="delstmt" data-id="${s.id}">Delete</button></div></div>`).join('');
   return `${d.flags.map(f => `<div class="note">${esc(f)}.${f.startsWith('No bank debits') ? ` <button class="btn sm" data-act="postdebits" data-month="${esc(m)}">Record this month's bank debits</button>` : ''}</div>`).join('')}
    <div class="grid2" style="margin-bottom:16px"><!--INC--><div class="card"><h2>Income and unused</h2>
      <div class="row incrow">${[['Kirk', payLabel(1)], ['Steph', payLabel(2)], ['Dividends', 'Dividends'], ['Other', 'Other income']].map(([k, lab]) => `<div class="field"><label for="in-${k}">${lab}</label><span class="mi"><i>$</i><input id="in-${k}" data-inc="${k}" inputmode="decimal" value="${d.incomes[k] !== undefined ? dollars(d.incomes[k]) : ''}" size="9"></span></div>`).join('')}</div>
@@ -487,7 +487,7 @@ async function monthDetail(m, d) {
        return row('Needs', F.needs ?? d.buckets.needs) + row('Wants', F.wants ?? d.buckets.wants) + row('Savings', F.savings ?? d.buckets.savings) + row('<strong>Unused</strong>', F.unused, F.unused !== null && F.unused < 0 ? 'err' : ''); })()}
      ${d.figures.income ? '<p class="small muted">Percentages are of this month\'s income.</p>' : ''}
      ${d.figures.legacy ? '<p class="small muted">These totals come from your spreadsheet tab. Import this month\'s statements and the app works them out itself.</p>' : ''}</div>
-   <!--BYC--><div class="card"><h2>By card</h2>${cards}${sts ? '<h3 style="margin-top:12px">Statements</h3>' + sts : ''}</div></div><!--REST-->
+   <!--BYC--><div class="card"><h2>Statements</h2>${sts || '<p class="muted small">No card statements for this month yet.</p>'}</div></div><!--REST-->
    <div class="card"><h2>Add an entry</h2><p class="muted small">For things that are not on a card statement, such as your monthly savings transfer.${d.figures.legacy ? ' This month still uses your spreadsheet totals, so a new entry shows in the list but not in the totals until you import a statement for it.' : ''}</p>
     <div class="row entry"><div class="field" style="flex:1;min-width:180px"><label for="enCat">Category</label><button type="button" class="btn pick empty" id="enCat" data-act="entry-pick" data-item=""><span>Choose a category…</span><span aria-hidden="true">▾</span></button></div>
     <div class="field"><label for="enAmt">Amount</label><span class="mi"><i>$</i><input id="enAmt" inputmode="decimal" placeholder="0.00" size="8"></span></div>
@@ -511,6 +511,7 @@ function setupTab(tab) {
   const keep = MTAB; MTAB = null;
   switchTab($('#main'), tab);
   MTAB = keep;
+  document.querySelectorAll('#navsub .nsub').forEach(x => x.classList.toggle('on', x.dataset.tab === tab));
   window.scrollTo({top: 0});
 }
 async function viewSetup() {
@@ -547,16 +548,18 @@ async function viewSetup() {
   let userCard = '';
   if (ME && ME.admin) {
     const us = await api('/api/users');
-    const shareOpts = (cur, self) => `<option value="">Own separate books</option>` + us.filter(u => !u.share_of && !u.is_admin && u.username !== self).map(u => `<option value="${esc(u.username)}" ${u.username === cur ? 'selected' : ''}>Shares ${esc(u.display)}'s books</option>`).join('');
+    const shareOpts = (cur, self) => us.filter(u => !u.share_of && !u.is_admin && u.username !== self).map(u => `<option value="${esc(u.username)}" ${u.username === cur ? 'selected' : ''}>${esc(u.display)}</option>`).join('');
+    const finSel = (cur, name) => `<select ${name ? `name="${name}"` : 'data-f="fin"'} data-act="fin-toggle" aria-label="Financials"><option value="separate" ${cur ? '' : 'selected'}>Separate financials</option><option value="joint" ${cur ? 'selected' : ''}>Joint financials</option></select>`;
     const canOpts = c => `<option value="change" ${c ? 'selected' : ''}>Can change things</option><option value="view" ${c ? '' : 'selected'}>Can only look</option>`;
     userCard = `<div class="card"><h2>People who can sign in</h2><p class="muted small">Each person has their own separate sheet, unless you link them to share someone else's. A linked person sees and works in the other person's books, and the other person never sees theirs. A new person gets a temporary password from you and chooses their own the first time they sign in. Don't send passwords by text or email; tell them in person.</p>
     <div class="divider">${us.map(u => `<div class="rowline" data-user="${esc(u.username)}"><div class="field" style="flex:1 1 150px"><div class="t">${esc(u.display)}${u.is_admin ? ' <span class="pill">administrator</span>' : ''}</div><div class="small muted">${u.has_password ? 'Has chosen a password' : 'Has not signed in yet'}</div></div>
-      ${u.is_admin ? '' : `<div class="field"><label>Books</label><select data-f="share">${shareOpts(u.share_of, u.username)}</select></div><div class="field sm"><label>Access</label><select data-f="can">${canOpts(u.can_edit)}</select></div><button class="btn sm" data-act="user-share" data-name="${esc(u.username)}">Save</button>`}
+      ${u.is_admin ? '' : `<div class="field"><label>Financials</label>${finSel(u.share_of)}</div><div class="field jw" ${u.share_of ? '' : 'hidden'}><label>Joined with</label><select data-f="share">${shareOpts(u.share_of, u.username)}</select></div><div class="field sm jw" ${u.share_of ? '' : 'hidden'}><label>Access</label><select data-f="can">${canOpts(u.can_edit)}</select></div><button class="btn sm" data-act="user-share" data-name="${esc(u.username)}">Save</button>`}
       <div class="row"><button class="btn sm" data-act="user-reset" data-name="${esc(u.username)}">Reset password</button>${u.username === ME.username ? '' : `<button class="btn sm danger" data-act="user-del" data-name="${esc(u.username)}">Remove</button>`}</div></div>`).join('')}</div>
     <form class="rowline new" data-act="user-add"><div class="field"><label>Name</label><input name="username" placeholder="Name" required maxlength="30" aria-label="New person's name"></div>
       <div class="field"><label>Temporary password</label><input name="password" type="password" placeholder="8 or more characters" minlength="8" required autocomplete="new-password" aria-label="Temporary password"></div>
-      <div class="field"><label>Books</label><select name="share_with" aria-label="Books">${shareOpts('', '')}</select></div>
-      <div class="field sm"><label>Access</label><select name="can_edit" aria-label="Access">${canOpts(true)}</select></div>
+      <div class="field"><label>Financials</label>${finSel('', 'fin')}</div>
+      <div class="field jw" hidden><label>Joined with</label><select name="share_with" aria-label="Joined with">${shareOpts('', '')}</select></div>
+      <div class="field sm jw" hidden><label>Access</label><select name="can_edit" aria-label="Access">${canOpts(true)}</select></div>
       <button class="btn sm primary">Add person</button></form></div>`;
   }
   const acctRows = L.accounts.map(a => `<div class="rowline" data-acct="${a.key}"><div class="field"><label>Account name</label><input data-f="aname" value="${esc(a.name)}" maxlength="30"></div>
@@ -567,23 +570,15 @@ async function viewSetup() {
 
   const display = `<div class="card"><h2>Menu</h2><div class="field" style="max-width:260px"><label for="nav">Where the menu sits</label><select id="nav" data-act="nav"><option value="left" ${ST.nav !== 'top' ? 'selected' : ''}>Down the left side</option><option value="top" ${ST.nav === 'top' ? 'selected' : ''}>Across the top</option></select></div></div>
   <div class="card"><h2>Appearance</h2><p class="muted small">Cream for light, charcoal for dark. Saved on your server, so it follows you to your other devices.</p>
-   <div class="field" style="max-width:240px"><label for="mode">Light or dark</label><select id="mode" data-act="mode"><option value="auto" ${THEME.mode === 'auto' ? 'selected' : ''}>Match my device</option><option value="light" ${THEME.mode === 'light' ? 'selected' : ''}>Light</option><option value="dark" ${THEME.mode === 'dark' ? 'selected' : ''}>Dark</option></select></div></div>
+   <div class="field"><label>Theme color</label><div class="swatches" role="radiogroup" aria-label="Theme color">${Object.entries(PALETTES).map(([k, p]) => `<button type="button" class="swatch ${THEME.theme === k ? 'on' : ''}" role="radio" aria-checked="${THEME.theme === k}" data-act="theme" data-v="${k}" title="${p.name}"><i style="background:${p.dot}"></i><span>${p.name}</span></button>`).join('')}</div></div>
+   <div class="field" style="max-width:240px;margin-top:12px"><label for="mode">Light or dark</label><select id="mode" data-act="mode"><option value="auto" ${THEME.mode === 'auto' ? 'selected' : ''}>Match my device</option><option value="light" ${THEME.mode === 'light' ? 'selected' : ''}>Light</option><option value="dark" ${THEME.mode === 'dark' ? 'selected' : ''}>Dark</option></select></div></div>
   ${userCard}
   <div class="card"><h2>Names on the Income tab</h2><p class="muted small">The two pay boxes on each month's Income tab.</p>
    <div class="row" style="align-items:flex-end"><div class="field"><label for="pl1">First pay box</label><input id="pl1" data-s="pay_label_1" value="${esc(ST.pay_label_1 || '')}" maxlength="30"></div>
    <div class="field"><label for="pl2">Second pay box</label><input id="pl2" data-s="pay_label_2" value="${esc(ST.pay_label_2 || '')}" maxlength="30"></div>
    <button class="btn primary" data-act="settings-save">Save</button></div></div>`;
 
-  const accounts = `<div class="card"><h2>Bank accounts and cash floats</h2><p class="muted small">The float is the least each account keeps. Home works out how much to move in so nothing drops below it once the cards and bank debits are paid. Removing an account only hides it from now on; its past balances stay.</p>
-   ${acctRows}
-   <form class="rowline new" data-act="acct-add"><div class="field"><label>New account</label><input name="name" placeholder="e.g. Savings" required maxlength="30"></div><div class="field sm"><label>Float</label><span class="mi"><i>$</i><input name="float" inputmode="decimal" placeholder="0.00" size="8"></span></div><button class="btn sm primary">Add account</button></form>
-   <div class="field" style="margin-top:14px;max-width:300px"><label for="cardsfrom">Credit cards are paid from</label><select id="cardsfrom" data-act="cards-from">${L.accounts.map(a => `<option value="${a.key}" ${a.key === ST.cards_account ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select></div></div>
-  <div class="card"><h2>E-transfer people</h2><p class="muted small">People who send you e-transfers. Each gets a box on the Income tab. Removing someone only hides their box; amounts already entered stay.</p>
-   ${people.map(p => `<div class="rowline" data-person="${esc(p)}"><div class="field"><label>Name</label><input data-f="pname" value="${esc(p)}" maxlength="40"></div><div class="row"><button class="btn sm" data-act="etp-save" data-name="${esc(p)}">Save</button><button class="btn sm danger" data-act="etp-del" data-name="${esc(p)}">Remove</button></div></div>`).join('') || '<p class="small muted">No one yet.</p>'}
-   <form class="rowline new" data-act="etp-add"><div class="field"><label>New person</label><input name="name" required maxlength="40" placeholder="Name"></div><button class="btn sm primary">Add person</button></form></div>
-  <div class="card"><h2>Bank debits (pre-authorized payments)</h2><p class="muted small">What leaves your bank account each month. The day is optional.</p>
-   <div class="drows">${debRows}${debNew}</div></div>
-  <div class="card"><h2>Emergency fund</h2><div class="row">
+  const accounts = `  <div class="card"><h2>Emergency fund</h2><div class="row">
    <div class="field"><label for="s1">Average over the last (months)</label><input id="s1" data-s="avg_months" value="${esc(st.avg_months)}" inputmode="numeric" size="3"></div>
    <div class="field"><label for="s2">Keep aside (months of spending)</label><input id="s2" data-s="fund_multiple" value="${esc(st.fund_multiple)}" inputmode="numeric" size="3"></div>
    <div class="field"><label for="s3">Count</label><select id="s3" data-s="avg_basis"><option value="needs" ${st.avg_basis === 'needs' ? 'selected' : ''}>Needs only</option><option value="needs_wants" ${st.avg_basis === 'needs_wants' ? 'selected' : ''}>Needs and wants</option></select></div>
@@ -591,7 +586,16 @@ async function viewSetup() {
    <div class="field"><label for="s4">Insurance increase (%)</label><input id="s4" data-s="insurance_bump" value="${esc(st.insurance_bump)}" inputmode="numeric" size="3"></div>
    <div class="field"><label for="s5">One-off expenses</label><select id="s5" data-s="exclude_one_offs"><option value="0" ${st.exclude_one_offs !== '1' ? 'selected' : ''}>Count them (higher target)</option><option value="1" ${st.exclude_one_offs === '1' ? 'selected' : ''}>Leave out ones I flag</option></select></div>
    <button class="btn primary" data-act="settings-save" style="align-self:flex-end">Save</button></div>
-   <p class="small muted">Target = (average monthly needs + the insurance increase on House and Car Insurance) × months to keep aside.</p></div>`;
+   <p class="small muted">Target = (average monthly needs + the insurance increase on House and Car Insurance) × months to keep aside.</p></div>
+  <div class="card"><h2>Bank accounts and cash floats</h2><p class="muted small">The float is the least each account keeps. Home works out how much to move in so nothing drops below it once the cards and bank debits are paid. Removing an account only hides it from now on; its past balances stay.</p>
+   ${acctRows}
+   <form class="rowline new" data-act="acct-add"><div class="field"><label>New account</label><input name="name" placeholder="e.g. Savings" required maxlength="30"></div><div class="field sm"><label>Float</label><span class="mi"><i>$</i><input name="float" inputmode="decimal" placeholder="0.00" size="8"></span></div><button class="btn sm primary">Add account</button></form>
+   <div class="field" style="margin-top:14px;max-width:300px"><label for="cardsfrom">Credit cards are paid from</label><select id="cardsfrom" data-act="cards-from">${L.accounts.map(a => `<option value="${a.key}" ${a.key === ST.cards_account ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select></div></div>
+  <div class="card"><h2>E-transfer people</h2><p class="muted small">People who send you e-transfers. Each gets a box on the Income tab. Removing someone only hides their box; amounts already entered stay.</p>
+   ${people.map(p => `<div class="rowline" data-person="${esc(p)}"><div class="field"><label>Name</label><input data-f="pname" value="${esc(p)}" maxlength="40"></div><div class="row"><button class="btn sm" data-act="etp-save" data-name="${esc(p)}">Save</button><button class="btn sm danger" data-act="etp-del" data-name="${esc(p)}">Remove</button></div></div>`).join('') || '<p class="small muted">No one yet.</p>'}
+   <form class="rowline new" data-act="etp-add"><div class="field"><label>New person</label><input name="name" required maxlength="40" placeholder="Name"></div><button class="btn sm primary">Add person</button></form></div>
+  <div class="card"><h2>Bank debits (pre-authorized payments)</h2><p class="muted small">What leaves your bank account each month. The day is optional.</p>
+   <div class="drows">${debRows}${debNew}</div></div>`;
 
   const cats = `<div class="card"><h2>Categories</h2><p class="muted small">Open a section to rename it, change what it counts as, or edit its categories. A section or category can only be removed once nothing is filed under it.</p>${catRows}
    <form class="row" data-act="section-add" style="margin-top:10px"><input name="name" placeholder="New section" required aria-label="New section"><select name="bucket" aria-label="Section type"><option value="needs">Needs</option><option value="wants">Wants</option><option value="savings">Savings</option></select><button class="btn sm primary">Add section</button></form></div>
@@ -613,8 +617,10 @@ async function viewSetup() {
    <div class="stack" style="margin-top:14px"><label for="rsfile">Restore from a backup file (replaces what is here now)</label>
    <div class="row"><input id="rsfile" type="file" accept=".db"><button class="btn danger" data-act="restore">Restore</button></div></div></div>`;
 
+  const SUBS = [['display', 'Display and people'], ['accounts', 'Accounts and floats'], ['cats', 'Categories and rules'], ['data', 'Your data']];
+  $('#navsub').innerHTML = SUBS.map(([k, n]) => `<button type="button" class="nsub ${SETUPTAB === k ? 'on' : ''}" data-act="stab" data-tab="${k}">${n}</button>`).join('');
   $('#main').innerHTML = `<h1>Setup</h1>
-  <div class="subtabs" role="tablist">${T('display', 'Display and people')}${T('accounts', 'Accounts and floats')}${T('cats', 'Categories and rules')}${T('data', 'Your data')}</div>
+  <div class="subtabs setup-tabs" role="tablist">${T('display', 'Display and people')}${T('accounts', 'Accounts and floats')}${T('cats', 'Categories and rules')}${T('data', 'Your data')}</div>
   <div class="spanels">${P('display', display)}${P('accounts', accounts)}${P('cats', cats)}${P('data', data)}</div>`;
 }
 
@@ -630,6 +636,7 @@ document.addEventListener('change', async e => {
   else if (a === 'force') { IMP[+t.dataset.i].force = t.checked; renderImp(); }
   else if (a === 'remember') REMEMBER = t.checked;
   else if (a === 'debit-acct') { try { await api(`/api/bank-debits/${t.dataset.id}/account`, {method: 'PATCH', json: {account: t.value}}); toast('Saved.'); refresh(); } catch (err) { toast(err.message); } }
+  else if (a === 'fin-toggle') { const row = t.closest('.rowline'); row.querySelectorAll('.jw').forEach(x => x.hidden = t.value !== 'joint'); }
   else if (a === 'cards-from') { try { await api('/api/settings', {method: 'PUT', json: {cards_account: t.value}}); ST.cards_account = t.value; toast('Saved.'); } catch (err) { toast(err.message); } }
   else if (a === 'nav') { applyNav(t.value); ST.nav = t.value; try { await api('/api/settings', {method: 'PUT', json: {nav: t.value}}); toast('Saved.'); } catch (err) { toast(err.message); } }
   else if (a === 'mode') { applyTheme(THEME.theme, t.value); try { await api('/api/settings', {method: 'PUT', json: {mode: t.value}}); toast('Saved.'); } catch (err) { toast(err.message); } }
@@ -649,7 +656,7 @@ document.addEventListener('submit', async e => {
     if (a === 'item-add') await api('/api/items', {json: {section_id: +f.dataset.section, name: v.name}});
     else if (a === 'section-add') await api('/api/sections', {json: {name: v.name, bucket: v.bucket}});
     else if (a === 'rule-add') await api('/api/rules', {json: {pattern: v.pattern, item_id: +v.item}});
-    else if (a === 'user-add') { await api('/api/users', {json: {username: v.username, password: v.password, share_with: v.share_with || null, can_edit: v.can_edit !== 'view'}}); toast('Person added.'); }
+    else if (a === 'user-add') { await api('/api/users', {json: {username: v.username, password: v.password, share_with: v.fin === 'joint' ? (v.share_with || null) : null, can_edit: v.can_edit !== 'view'}}); toast('Person added.'); }
     else if (a === 'acct-add') { const fl = toCents(v.float || '0'); if (isNaN(fl) || fl < 0) throw new Error('Enter the float as a dollar amount.'); await api('/api/accounts', {json: {name: v.name, float: fl}}); }
     else if (a === 'etp-add') await api('/api/etransfer-people', {json: {name: v.name}});
     else if (a === 'pw-change') { await api('/api/password', {json: {current: v.current, password: v.password}}); toast('Password changed.'); f.reset(); }
@@ -673,7 +680,7 @@ document.addEventListener('click', async e => {
     else if (a === 'mbal-save') { const body = {}; for (const el of document.querySelectorAll('[data-bal]')) { const v = el.value.trim(); if (v === '') { body[el.dataset.bal] = ''; continue; } const c = toCents(v); if (isNaN(c) || c < 0) throw new Error('Enter each balance as a number.'); body[el.dataset.bal] = c; } await api(`/api/months/${b.dataset.month}/balances`, {method: 'PUT', json: body}); toast('Balances saved.'); refresh(); }
     else if (a === 'pick') { const tx = IMP[+b.dataset.i].transactions[+b.dataset.j]; const id = await pickCategory(tx.item_id, tx.description, vendorName(tx.description)); if (id) { tx.item_id = id; renderImp(); } }
     else if (a === 'pick-tx') { const id = await pickCategory(+b.dataset.cur, b.dataset.desc, vendorName(b.dataset.desc)); if (id && id !== +b.dataset.cur) { await api('/api/transactions/' + b.dataset.id, {method: 'PATCH', json: {item_id: id, remember: REMEMBER}}); toast('Moved.'); refresh(); } }
-    else if (a === 'theme') { applyTheme(b.dataset.v, THEME.mode); await api('/api/settings', {method: 'PUT', json: {theme: b.dataset.v}}); viewSetup(); }
+    else if (a === 'theme') { applyTheme(b.dataset.v, THEME.mode); await api('/api/settings', {method: 'PUT', json: {theme: b.dataset.v}}); document.querySelectorAll('.swatch').forEach(x => { const on = x.dataset.v === b.dataset.v; x.classList.toggle('on', on); x.setAttribute('aria-checked', String(on)); }); }
     else if (a === 'restore') { const f = $('#rsfile').files[0]; if (!f) throw new Error('Choose a backup file first.'); if (!confirm('Replace everything in this app with the backup? A copy of the current data is kept on the server as before-restore.db.')) return; const fd = new FormData(); fd.append('file', f); await api('/api/restore', {method: 'POST', body: fd}); toast('Restored.'); await loadLookups(); location.hash = '#home'; route(); }
     else if (a === 'reapply') { const r = await api('/api/rules/reapply', {method: 'POST'}); toast(r.moved ? r.moved + ' moved out of Uncategorized.' : 'Nothing new to sort.'); }
     else if (a === 'entry-pick') { const id = await pickCategory(+b.dataset.item || null, 'Where should this entry go?', ''); if (id) { b.dataset.item = id; b.classList.remove('empty'); b.firstElementChild.textContent = itemLabel(id); } }
@@ -683,7 +690,7 @@ document.addEventListener('click', async e => {
     else if (a === 'acct-del') { if (confirm(`Remove ${b.dataset.name}? It is only hidden from now on. Past balances stay, and any bank debits paid from it move to the account your cards are paid from.`)) { await api('/api/accounts/' + b.dataset.key, {method: 'DELETE'}); toast('Removed.'); viewSetup(); } }
     else if (a === 'etp-save') { const row = b.closest('[data-person]'); await api('/api/etransfer-people', {method: 'PATCH', json: {name: b.dataset.name, new_name: row.querySelector('[data-f=pname]').value}}); toast('Saved.'); viewSetup(); }
     else if (a === 'etp-del') { if (confirm(`Remove ${b.dataset.name} from the list? Amounts already entered stay in the totals.`)) { await api('/api/etransfer-people', {method: 'DELETE', json: {name: b.dataset.name}}); toast('Removed.'); viewSetup(); } }
-    else if (a === 'user-share') { const row = b.closest('[data-user]'); await api(`/api/users/${encodeURIComponent(b.dataset.name)}/share`, {method: 'PUT', json: {share_with: row.querySelector('[data-f=share]').value || null, can_edit: row.querySelector('[data-f=can]').value !== 'view'}}); toast('Saved.'); viewSetup(); }
+    else if (a === 'user-share') { const row = b.closest('[data-user]'); await api(`/api/users/${encodeURIComponent(b.dataset.name)}/share`, {method: 'PUT', json: {share_with: row.querySelector('[data-f=fin]').value === 'joint' ? (row.querySelector('[data-f=share]').value || null) : null, can_edit: row.querySelector('[data-f=can]').value !== 'view'}}); toast('Saved.'); viewSetup(); }
     else if (a === 'section-save') { const box = b.closest('details'); await api('/api/sections/' + b.dataset.id, {method: 'PATCH', json: {name: box.querySelector('[data-f=sname]').value, bucket: box.querySelector('[data-f=sbucket]').value}}); toast('Saved.'); await loadLookups(); viewSetup(); }
     else if (a === 'section-del') { if (confirm(`Remove the section ${b.dataset.name}?`)) { await api('/api/sections/' + b.dataset.id, {method: 'DELETE'}); toast('Removed.'); viewSetup(); } }
     else if (a === 'item-save') { const row = b.closest('[data-item]'); await api('/api/items/' + b.dataset.id, {method: 'PATCH', json: {section_id: +b.dataset.section, name: row.querySelector('[data-f=iname]').value, offsets: b.dataset.off, income: +b.dataset.inc}}); toast('Saved.'); viewSetup(); }

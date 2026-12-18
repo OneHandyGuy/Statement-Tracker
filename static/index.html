@@ -12,7 +12,7 @@
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="icon" href="/icon-192.png">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
-<link rel="stylesheet" href="/style.css?v=27">
+<link rel="stylesheet" href="/style.css?v=28">
 </head>
 <body data-nav="left">
 <div id="login" class="login" hidden>
@@ -46,12 +46,13 @@
     <a href="#home" data-tab="home"><span class="ic">&#9673;</span><span>Home</span></a>
     <a href="#import" data-tab="import"><span class="ic">&#8682;</span><span class="lg">Import statements</span><span class="sh">Import</span></a>
     <a href="#setup" data-tab="setup"><span class="ic">&#9881;</span><span>Setup</span></a>
+    <div id="navsub" class="navsub"></div>
   </nav>
   <div id="userbox" class="userbox" hidden><button type="button" id="ubtn" data-act="user-menu" aria-haspopup="true" aria-expanded="false"><span class="lead">Logged in as </span><strong id="uname"></strong> <span aria-hidden="true">▾</span></button>
     <div id="umenu" class="umenu" hidden><a href="#account">Account settings</a><button type="button" data-act="logout">Log out</button></div></div>
   <main id="main" tabindex="-1"></main>
 </div>
 <div id="toast" class="toast" role="status" aria-live="polite"></div>
-<script src="/app.js?v=27"></script>
+<script src="/app.js?v=28"></script>
 </body>
 </html>

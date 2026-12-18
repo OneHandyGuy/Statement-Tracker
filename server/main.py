@@ -796,7 +796,7 @@ def put_settings(body: dict, c=Depends(conn)):
         if k not in db.DEFAULT_SETTINGS or k == "fund_balance_date":
             continue
         if k == "theme":
-            if v not in ("forest", "ocean", "plum", "sunset", "slate"):
+            if v not in ("blue", "purple", "teal", "green", "orange", "rose", "slate", "white", "forest", "ocean", "plum", "sunset"):
                 raise HTTPException(400, "Unknown colour palette.")
             c.execute("INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)", (k, v)); continue
         if k == "mode":

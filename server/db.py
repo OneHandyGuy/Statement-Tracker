@@ -103,7 +103,7 @@ RULES = [
     ("INTEREST", "Adjustments", "Interest & Fees"),
 ]
 CARDS = [("Scotia", "credit"), ("Simplii", "credit"), ("CIBC Costco", "credit"), ("ATB Mastercard", "credit"), ("Bank Account", "bank")]
-DEFAULT_SETTINGS = {"avg_months": "12", "fund_multiple": "6", "avg_basis": "needs", "insurance_bump": "10", "exclude_one_offs": "0", "fund_balance": "", "fund_atb": "", "fund_scotia": "", "fund_ws": "", "fund_balance_date": "", "fund_months": "12", "theme": "forest", "mode": "auto", "nav": "left",
+DEFAULT_SETTINGS = {"avg_months": "12", "fund_multiple": "6", "avg_basis": "needs", "insurance_bump": "10", "exclude_one_offs": "0", "fund_balance": "", "fund_atb": "", "fund_scotia": "", "fund_ws": "", "fund_balance_date": "", "fund_months": "12", "theme": "blue", "mode": "auto", "nav": "left",
     "float_kirk_savings": "400000", "float_kirk_chequing": "100000", "float_joint": "100000", "float_steph_savings": "0",
     "name_kirk_savings": "My savings", "name_kirk_chequing": "Personal chequing", "name_joint": "Joint chequing", "name_steph_savings": "Steph's savings",
     "etransfer_people": '["Angela", "Colleen", "Nick"]', "cards_account": "joint", "pay_label_1": "Kirk's pay", "pay_label_2": "Steph's pay"}
