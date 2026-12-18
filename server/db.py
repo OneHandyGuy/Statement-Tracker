@@ -66,6 +66,25 @@ ITEMS = {
     "Money Back": ["Spread", "Insurance", "ATBIS", "Wealthsimple", "Angela", "Nick", "Colleen"],
     "Adjustments": ["Interest & Fees", "Uncategorized"],
 }
+# A new person's sheet starts generic: no one else's names, cards, e-transfer people or personal categories and rules.
+GENERIC_SECTIONS = [("House", "needs"), ("Utilities", "needs"), ("Groceries", "needs"), ("Restaurant", "wants"), ("Vehicle", "needs"),
+                    ("Insurance", "wants"), ("Health", "needs"), ("Savings", "savings"), ("Subscription", "wants"), ("Pets", "needs"),
+                    ("Miscellaneous", "wants"), ("Money Back", "moneyback"), ("Adjustments", "wants")]
+GENERIC_ITEMS = {
+    "House": ["Mortgage or rent", "Home repairs"],
+    "Utilities": ["Property Taxes", "Gas", "Power", "Water/Sewer/Garbage", "Phone", "Internet"],
+    "Groceries": ITEMS["Groceries"], "Restaurant": ITEMS["Restaurant"], "Vehicle": ITEMS["Vehicle"], "Insurance": ITEMS["Insurance"],
+    "Health": ["Haircut", "Dental", "Pharmacy", "Physio", "Contacts"],
+    "Savings": ["Savings transfer", "Investments"],
+    "Subscription": ["Apple", "Google", "Youtube", "Audible", "Streaming"],
+    "Pets": ["Food", "Vet", "Other"],
+    "Miscellaneous": ["Amazon", "Clothing", "Entertainment", "Gifts", "Travel", "Other"],
+    "Money Back": ["Spread", "Refunds"],
+    "Adjustments": ["Interest & Fees", "Uncategorized"],
+}
+GENERIC_INCOME = {"Refunds": 1, "Spread": -1}
+GENERIC_RULE_SKIP = {"TST-525", "MIO STONE GRILL", "KINGSVIEW BARBER", "BEANERS FUN CUTS", "ARISE OSTEOPATHY", "NOTIFIARR", "ZWIFT",
+                     "PARAMOUNT 24HR", "PETLAND", "GLOBAL PET FOODS", "WOODSIDE GOLF", "PROF WEMS", "WEST REFORMER PILATES", "CHEXY"}
 # Mirrors the spreadsheet: Angela, Colleen and Spread are taken off Needs. Money Back rows other than Spread are added to
 # income; Spread is taken off income too (so it cancels out of Unused). Change any of this in Setup.
 OFFSETS = {"Spread": "needs"}
@@ -133,7 +152,7 @@ def tx(path=None):
         c.close()
 
 
-def init(path=None):
+def init(path=None, generic=False):
     with tx(path) as c:
         c.executescript(SCHEMA)
         if "income" not in {r[1] for r in c.execute("PRAGMA table_info(items)")}:
@@ -145,23 +164,36 @@ def init(path=None):
         addcol("statements", "pdf_file", "TEXT")
         addcol("transactions", "raw_line", "TEXT")
         addcol("transactions", "page", "INTEGER")
+        if generic and not c.execute("SELECT 1 FROM settings WHERE key='generic_v'").fetchone():
+            # a sheet made before this rule that nobody has used yet: start it again clean, without anyone else's names or cards
+            used = sum(c.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0] for t in ("transactions", "statements", "incomes", "balances", "month_summaries"))
+            if not used:
+                for t in ("rules", "bank_debits", "items", "sections", "cards", "accounts", "settings"):
+                    c.execute(f"DELETE FROM {t}")
         if c.execute("SELECT COUNT(*) FROM sections").fetchone()[0] == 0:
-            for i, (n, b) in enumerate(SECTIONS):
+            for i, (n, b) in enumerate(GENERIC_SECTIONS if generic else SECTIONS):
                 c.execute("INSERT INTO sections(name,bucket,sort) VALUES(?,?,?)", (n, b, i))
-            for sec, names in ITEMS.items():
+            for sec, names in (GENERIC_ITEMS if generic else ITEMS).items():
                 sid = c.execute("SELECT id FROM sections WHERE name=?", (sec,)).fetchone()[0]
                 for j, n in enumerate(names):
                     c.execute("INSERT INTO items(section_id,name,offsets,sort,bump,income) VALUES(?,?,?,?,?,?)",
-                          (sid, n, OFFSETS.get(n, "none"), j, 1 if n in BUMP_ITEMS else 0, INCOME_FLAG.get(n, 0)))
-            for n, k in CARDS:
+                          (sid, n, OFFSETS.get(n, "none"), j, 1 if n in BUMP_ITEMS else 0, (GENERIC_INCOME if generic else INCOME_FLAG).get(n, 0)))
+            for n, k in ([("Bank Account", "bank")] if generic else CARDS):
                 c.execute("INSERT INTO cards(name,kind) VALUES(?,?)", (n, k))
             for r in RULES:
+                if generic and r[0] in GENERIC_RULE_SKIP:
+                    continue
                 row = c.execute("SELECT i.id FROM items i JOIN sections s ON s.id=i.section_id WHERE s.name=? AND i.name=?", (r[1], r[2])).fetchone()
-                c.execute("INSERT OR IGNORE INTO rules(pattern,item_id,amount) VALUES(?,?,?)",
-                          (r[0].upper(), row[0], r[3] if len(r) > 3 else None))
+                if row:
+                    c.execute("INSERT OR IGNORE INTO rules(pattern,item_id,amount) VALUES(?,?,?)",
+                              (r[0].upper(), row[0], r[3] if len(r) > 3 else None))
         fresh = c.execute("SELECT COUNT(*) FROM settings").fetchone()[0] == 0
+        if generic:
+            c.execute("INSERT OR IGNORE INTO settings(key,value) VALUES('generic_v','1')")
         for k, v in DEFAULT_SETTINGS.items():
             c.execute("INSERT OR IGNORE INTO settings(key,value) VALUES(?,?)", (k, v))
+        if fresh and generic:
+            c.execute("UPDATE settings SET value='[]' WHERE key='etransfer_people'")
         if fresh:
             c.execute("UPDATE settings SET value='Your pay' WHERE key='pay_label_1'")
             c.execute("UPDATE settings SET value='Partner''s pay' WHERE key='pay_label_2'")

@@ -592,3 +592,32 @@ def test_edit_and_delete_everywhere(client):
     cid = client.post("/api/cards", json={"name": "Tangerine"}).json()["id"]
     assert client.patch(f"/api/cards/{cid}", json={"name": "Tangerine Mastercard"}).status_code == 200
     assert "Tangerine Mastercard" in [k["name"] for k in client.get("/api/lookups").json()["cards"]]
+
+
+def test_new_people_start_clean(client, tmp_path):
+    login(client)
+    from server import db as dbm
+    p = str(tmp_path / "newperson.db")
+    dbm.init(p, generic=True)
+    with dbm.tx(p) as c:
+        names = [r[0] for r in c.execute("SELECT name FROM cards")]
+        st = dbm.settings(c)
+        items = [r[0] for r in c.execute("SELECT name FROM items")]
+    assert names == ["Bank Account"] and st["etransfer_people"] == "[]"
+    assert st["pay_label_1"] == "Your pay" and "Kirk" not in items and "Angela" not in items and "Solar Loan" not in items
+    # an old, unused sheet that still has the first person's setup is cleaned once
+    q = str(tmp_path / "old.db")
+    dbm.init(q)
+    with dbm.tx(q) as c:
+        assert "Scotia" in [r[0] for r in c.execute("SELECT name FROM cards")]
+    dbm.init(q, generic=True)
+    with dbm.tx(q) as c:
+        assert [r[0] for r in c.execute("SELECT name FROM cards")] == ["Bank Account"]
+    # but one with data in it is left alone
+    r = str(tmp_path / "used.db")
+    dbm.init(r)
+    with dbm.tx(r) as c:
+        c.execute("INSERT INTO incomes(month,name,amount) VALUES('2026-11','Kirk',100)")
+    dbm.init(r, generic=True)
+    with dbm.tx(r) as c:
+        assert "Scotia" in [x[0] for x in c.execute("SELECT name FROM cards")]

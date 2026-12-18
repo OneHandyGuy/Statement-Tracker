@@ -79,7 +79,7 @@ def ensure_defaults():
             c.execute("INSERT INTO users(username,display,pw_hash,must_change,is_admin,db_file) VALUES('angela','Angela',NULL,1,0,'users/angela.db')")
         rows = [dict(r) for r in c.execute("SELECT * FROM users WHERE share_of IS NULL")]
     for r in rows:
-        db.init(os.path.join(db.DATA_DIR, r["db_file"]))
+        db.init(os.path.join(db.DATA_DIR, r["db_file"]), generic=r["db_file"] != "budget.db")
 
 
 def get(username):
@@ -126,7 +126,7 @@ def add(display, password, admin=False, share_of=None, can_edit=True):
         c.execute("INSERT INTO users(username,display,pw_hash,must_change,is_admin,db_file,share_of,can_edit) VALUES(?,?,?,?,?,?,?,?)",
                   (key, name, hash_pw(password), 1, 1 if admin else 0, f"users/{key}.db", share_of, 1 if can_edit else 0))
     if not share_of:
-        db.init(os.path.join(db.DATA_DIR, f"users/{key}.db"))
+        db.init(os.path.join(db.DATA_DIR, f"users/{key}.db"), generic=True)
 
 
 def set_share(username, share_of, can_edit=True):
@@ -137,7 +137,7 @@ def set_share(username, share_of, can_edit=True):
         share_of = _check_share(c, username, share_of, bool(u["is_admin"]))
         c.execute("UPDATE users SET share_of=?, can_edit=? WHERE username=?", (share_of, 1 if can_edit else 0, username))
     if not share_of:
-        db.init(os.path.join(db.DATA_DIR, u["db_file"]))
+        db.init(os.path.join(db.DATA_DIR, u["db_file"]), generic=u["db_file"] != "budget.db")
 
 
 def set_password(username, password, must_change=0):

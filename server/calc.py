@@ -192,7 +192,8 @@ def dashboard(c, settings, today=None):
     unpaid = sum(x["new_balance"] for x in cards if not x["paid"])
     e = averages(c, settings)
     accounts = [dict(key=k, name=n, amount=int(settings[k]) if str(settings.get(k, "")).isdigit() else None)
-                for k, n in (("fund_atb", "ATB bank account"), ("fund_scotia", "Scotia bank account"), ("fund_ws", "Wealthsimple"))]
+                for k, n in ((("fund_atb", "Emergency savings"),) if settings.get("generic_v") else
+                             (("fund_atb", "ATB bank account"), ("fund_scotia", "Scotia bank account"), ("fund_ws", "Wealthsimple")))]
     entered = [a["amount"] for a in accounts if a["amount"] is not None]
     if entered:
         bal = sum(entered)

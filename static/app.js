@@ -548,7 +548,7 @@ async function viewSetup() {
   let userCard = '';
   if (ME && ME.admin) {
     const us = await api('/api/users');
-    const shareOpts = (cur, self) => us.filter(u => !u.share_of && !u.is_admin && u.username !== self).map(u => `<option value="${esc(u.username)}" ${u.username === cur ? 'selected' : ''}>${esc(u.display)}</option>`).join('');
+    const shareOpts = (cur, self) => us.filter(u => !u.share_of && u.username !== self).map(u => `<option value="${esc(u.username)}" ${u.username === cur ? 'selected' : ''}>${esc(u.display)}</option>`).join('');
     const finSel = (cur, name) => `<select ${name ? `name="${name}"` : 'data-f="fin"'} data-act="fin-toggle" aria-label="Financials"><option value="separate" ${cur ? '' : 'selected'}>Separate financials</option><option value="joint" ${cur ? 'selected' : ''}>Joint financials</option></select>`;
     const canOpts = c => `<option value="change" ${c ? 'selected' : ''}>Can change things</option><option value="view" ${c ? '' : 'selected'}>Can only look</option>`;
     userCard = `<div class="card"><h2>People who can sign in</h2><p class="muted small">Each person has their own separate sheet, unless you link them to share someone else's. A linked person sees and works in the other person's books, and the other person never sees theirs. A new person gets a temporary password from you and chooses their own the first time they sign in. Don't send passwords by text or email; tell them in person.</p>
