@@ -317,7 +317,9 @@ body[data-nav=top] .fundpin{top:calc(62px + env(safe-area-inset-top))}
 
 /* search */
 .searchwrap{margin:0 0 12px}.searchwrap .sr{position:absolute;left:-9999px}
-.searchwrap input{width:100%;min-height:44px}
+.searchwrap input{width:66%;min-width:min(100%,280px);display:block;margin:0 auto;min-height:44px;text-align:center}
+.searchwrap input:focus{text-align:left}
+.searchwrap #sres{margin-top:4px}
 .searchwrap .sum{margin:10px 4px 6px;line-height:1.7}
 .sres{max-height:none}.sm{margin:6px 0 10px}
 .smh{display:block;font-weight:600;padding:6px 4px;text-decoration:none;color:var(--ink);border-bottom:1px solid var(--line)}

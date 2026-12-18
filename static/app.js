@@ -362,7 +362,7 @@ async function viewHome(arg) {
   const secs = e.sections.length ? `<div class="card"><h2>Average spending by category</h2><div class="tbl-wrap"><table><tbody>${e.sections.map(s => `<tr><td>${esc(s.section)}<div class="small muted">${esc(s.bucket)}</div></td><td class="r num">${money(s.avg)}</td><td><div class="bar"><i style="width:${Math.round(s.avg / e.sections[0].avg * 100)}%"></i></div></td></tr>`).join('')}</tbody></table></div></div>` : '';
   let pre = '';
   if (cur) { try { pre = await monthBody(cur, d); } catch (e) { pre = `<div class="note bad">${esc(e.message)}</div>`; } }   // everything is fetched before anything is drawn, so there is no blank flash
-  $('#main').innerHTML = fundBar(d) + searchBox() + list + secs;
+  $('#main').innerHTML = searchBox() + fundBar(d) + list + secs;
   if (cur) {
     const box = $('#mb-' + cur), row = $('#mr-' + cur);
     box.innerHTML = pre; box.hidden = false; row.setAttribute('aria-expanded', 'true'); row.classList.add('on');
