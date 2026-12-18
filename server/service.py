@@ -38,7 +38,9 @@ def merchant_key(description):
 
 
 def card_id(c, name):
-    r = c.execute("SELECT id FROM cards WHERE name=?", (name,)).fetchone()
+    r = c.execute("SELECT id FROM cards WHERE lower(name)=lower(?)", (name,)).fetchone()
+    if not r:        # a card you added by hand under a slightly longer name still counts
+        r = c.execute("SELECT id FROM cards WHERE lower(name) LIKE lower(?)||'%' ORDER BY active DESC, id", (name,)).fetchone()
     if r:
         c.execute("UPDATE cards SET active=1 WHERE id=?", (r[0],))       # a new statement brings a removed card back
         return r[0]
@@ -46,8 +48,8 @@ def card_id(c, name):
 
 
 def find_existing(c, issuer, period_end):
-    r = c.execute("""SELECT s.id FROM statements s JOIN cards k ON k.id=s.card_id WHERE k.name=? AND s.period_end=?""",
-                  (issuer, period_end)).fetchone()
+    r = c.execute("""SELECT s.id FROM statements s JOIN cards k ON k.id=s.card_id
+                     WHERE lower(k.name) LIKE lower(?)||'%' AND s.period_end=?""", (issuer, period_end)).fetchone()
     return r[0] if r else None
 
 
@@ -156,7 +158,7 @@ def safe_eval(expr):
 SHEET_SECTIONS = {"house": "House", "utilities": "Utilities", "groceries": "Groceries", "restaurant": "Restaurant",
                   "vehicle": "Vehicle", "health": "Health", "savings": "Savings", "subscription": "Subscription",
                   "cats": "Cats", "miscellenious": "Miscellaneous", "miscellaneous": "Miscellaneous", "money back": "Money Back"}
-KNOWN_CARDS = {"scotia": "Scotia", "simplii": "Simplii", "cibc costco": "CIBC Costco", "atb": "ATB", "bank account": "Bank Account"}
+KNOWN_CARDS = {"scotia": "Scotia", "simplii": "Simplii", "cibc costco": "CIBC Costco", "atb": "ATB Mastercard", "atb mastercard": "ATB Mastercard", "bank account": "Bank Account"}
 # Spreadsheet rows that belong under the new Insurance section. The sheet's single "AMA house Insurance" row held both
 # policies; per the owner, the Sept 2026 $2,997.00 payment is the car policy and the Oct 2026 $3,721.00 one is the house policy.
 ALIASES = {"ama house insurance": ("Insurance", "House Insurance"), "atbsi": ("Money Back", "ATBIS")}

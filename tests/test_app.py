@@ -430,3 +430,48 @@ def test_search_across_months(client):
     r = client.get("/api/search", params={"q": first}).json()
     assert r["count"] >= 1 and r["months"] and r["rows"][0]["month"]
     assert client.get("/api/search?q=zzzznotfound").json()["count"] == 0
+
+
+def test_atb_sample_reconciles_with_two_cardholders():
+    r = parsers.parse_text((FIX / "atb_sample.txt").read_text())
+    assert r["issuer"] == "ATB Mastercard" and r["all_ok"]
+    assert r["period_start"] == "2026-11-19" and r["period_end"] == "2026-12-16"
+    assert r["new_balance"] == 37452 and r["payments"] == 243993
+    assert {t["sub_card"] for t in r["transactions"] if t["amount"] > 0} == {"1111", "2222"}
+    assert any(t["description"] == "PETRO-CANADA 39026 ROCKY VIEW AB" for t in r["transactions"])
+
+
+def test_cibc_costco_sample_reconciles_with_two_cards():
+    r = parsers.parse_text((FIX / "cibc_sample.txt").read_text())
+    assert r["issuer"] == "CIBC Costco" and r["all_ok"], r["checks"]
+    assert r["period_start"] == "2026-04-21" and r["period_end"] == "2026-05-20"
+    assert r["new_balance"] == 102523 and r["due_date"] == "2026-06-10"
+    assert {t["sub_card"] for t in r["transactions"] if t["amount"] > 0} == {"1111", "2222"}
+
+
+def test_general_reader_handles_other_banks_and_checks_totals():
+    a = parsers.parse_text((FIX / "other_bank_a.txt").read_text())
+    assert a.get("generic") and a["all_ok"], a["checks"]
+    assert a["issuer"] == "Northern Credit Union Visa" and a["account_last4"] == "9876"
+    assert a["period_end"] == "2026-11-11" and a["due_date"] == "2026-12-07"
+    assert [t["amount"] for t in a["transactions"]] == [645, 8210, -120000, 30185, -4500, 2500]
+    assert [t["kind"] for t in a["transactions"]][2:5] == ["payment", "purchase", "refund"]
+    b = parsers.parse_text((FIX / "other_bank_b.txt").read_text())
+    assert b["all_ok"] and b["transactions"][1]["amount"] == -50000       # a positive "PAYMENT" is still money paid in
+    assert b["transactions"][3]["amount"] == -3000                          # (30.00) is a credit
+    assert b["issuer"] == "Prairie Bank Mastercard"
+
+
+def test_general_reader_flags_a_wrong_balance_and_missing_balances():
+    txt = (FIX / "other_bank_a.txt").read_text().replace("$370.40", "$371.40")
+    assert not parsers.parse_text(txt)["all_ok"]
+    no_bal = "\n".join(ln for ln in (FIX / "other_bank_a.txt").read_text().splitlines() if "balance" not in ln.lower())
+    r = parsers.parse_text(no_bal)
+    assert not r["all_ok"] and "NOT verified" in r["checks"][0]["name"]
+
+
+def test_atb_card_is_named_atb_mastercard(client):
+    login(client)
+    r = client.get("/api/lookups")
+    names = [k["name"] for k in r.json()["cards"]]
+    assert "ATB Mastercard" in names and "ATB" not in names

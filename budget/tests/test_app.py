@@ -1,0 +1,477 @@
+import glob
+import os
+import shutil
+import sys
+import tempfile
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "tests"))
+FIX = ROOT / "tests" / "fixtures"
+
+from server import parsers  # noqa: E402
+
+
+def test_scotia_sample_reconciles_and_handles_year_boundary():
+    r = parsers.parse_text((FIX / "scotia_sample.txt").read_text())
+    assert r["all_ok"], r["checks"]
+    assert r["issuer"] == "Scotia" and r["account_last4"] == "1111"
+    assert r["new_balance"] == 15000 and r["due_date"] == "2026-01-30"
+    dates = [t["txn_date"] for t in r["transactions"]]
+    assert dates == ["2025-12-12", "2025-12-20", "2026-01-02"]
+    assert [t["kind"] for t in r["transactions"]] == ["purchase", "payment", "purchase"]
+    assert r["transactions"][2]["description"].endswith("AMT 3.00 USD")
+
+
+def test_simplii_sample_reconciles():
+    r = parsers.parse_text((FIX / "simplii_sample.txt").read_text())
+    assert r["all_ok"], r["checks"]
+    assert r["issuer"] == "Simplii" and r["period_end"] == "2026-01-10" and r["period_start"] == "2025-12-11"
+    assert [t["amount"] for t in r["transactions"]] == [-3000, 4500, 1500]
+    assert r["transactions"][1]["description"] == "DAIRY QUEEN #1 AIRDRIE AB"
+
+
+def test_a_wrong_total_is_caught():
+    txt = (FIX / "scotia_sample.txt").read_text().replace("Purchases/charges            +      $150.00", "Purchases/charges            +      $151.00")
+    r = parsers.parse_text(txt)
+    assert not r["all_ok"]
+
+
+def test_unknown_bank_is_rejected():
+    with pytest.raises(parsers.ParseError):
+        parsers.parse_text("Some Other Bank statement " * 40)
+
+
+PDF_DIR = os.environ.get("TEST_PDF_DIR")
+
+
+@pytest.mark.skipif(not PDF_DIR, reason="set TEST_PDF_DIR to a folder of real statements to run this")
+def test_real_statements_all_reconcile():
+    pdfs = glob.glob(os.path.join(PDF_DIR, "*.pdf"))
+    assert pdfs
+    for p in pdfs:
+        r = parsers.parse_pdf(p)
+        assert r["all_ok"], (p, [c for c in r["checks"] if not c["ok"]])
+
+
+@pytest.fixture()
+def client(tmp_path, monkeypatch):
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("APP_PASSWORD", "pw")
+    for m in [m for m in sys.modules if m.startswith("server")]:
+        del sys.modules[m]
+    from fastapi.testclient import TestClient
+    from server.main import app
+    with TestClient(app) as c:
+        yield c
+
+
+def login(c, user="Kirk", password="pw", new="kirk-long-password"):
+    r = c.post("/api/login", json={"username": user, "password": password})
+    assert r.status_code == 200
+    if r.json()["must_change"]:
+        assert c.post("/api/password", json={"password": new}).status_code == 200
+
+
+def test_requires_login(client):
+    assert client.get("/api/dashboard").status_code == 401
+    assert client.post("/api/login", json={"username": "Kirk", "password": "nope"}).status_code == 401
+    login(client)
+    assert client.get("/api/dashboard").status_code == 200
+
+
+def parse_sample(c, name):
+    from server import service, parsers as p
+    from server import db
+    with db.tx() as conn:
+        return service.enrich_parsed(conn, p.parse_text((FIX / name).read_text()))
+
+
+def test_commit_flow_rules_duplicates_and_paid(client):
+    login(client)
+    s = parse_sample(client, "scotia_sample.txt")
+    by = {t["description"].split()[0]: t for t in s["transactions"]}
+    assert by["SAVE"]["item_id"] and by["NOTIFIARR.COM"]["item_id"]       # seeded rules matched
+    assert by["PAYMENT"]["item_id"] is None
+    r = client.post("/api/import/commit", json={"statement": s})
+    assert r.status_code == 200
+    assert client.post("/api/import/commit", json={"statement": s}).status_code == 409
+    assert client.post("/api/import/commit", json={"statement": s, "replace": True}).status_code == 200
+    m = client.get("/api/months/2026-01").json()
+    assert m["cards"] == {"Scotia": 15000}          # the payment line is not spending
+    d = client.get("/api/dashboard").json()
+    assert d["cards"][0]["new_balance"] == 15000 and not d["cards"][0]["paid"]
+
+
+def test_uncategorized_lines_block_saving(client):
+    login(client)
+    s = parse_sample(client, "scotia_sample.txt")
+    s["transactions"][0]["item_id"] = None
+    assert client.post("/api/import/commit", json={"statement": s}).status_code == 400
+
+
+def test_next_statement_marks_previous_paid(client):
+    login(client)
+    first = parse_sample(client, "scotia_sample.txt")
+    client.post("/api/import/commit", json={"statement": first})
+    second = parse_sample(client, "scotia_sample.txt")
+    second.update(period_start="2026-01-10", period_end="2026-02-09", month="2026-02", previous_balance=15000, payments=15000,
+                  purchases=0, new_balance=0)
+    second["transactions"] = [dict(txn_date="2026-01-25", post_date="2026-01-25", description="PAYMENT FROM - X", amount=-15000,
+                                   kind="payment", sub_card=None, item_id=None)]
+    assert client.post("/api/import/commit", json={"statement": second}).status_code == 200
+    stm = client.get("/api/months/2026-01").json()["statements"][0]
+    assert stm["paid"] == 1
+
+
+def test_workbook_import_and_statement_replaces_sheet_rows(client, tmp_path):
+    from make_replica_workbook import build
+    login(client)
+    wb = tmp_path / "w.xlsx"
+    build(str(wb))
+    # the replica has no cached values until recalculated, so formulas are evaluated by the importer
+    prev = client.post("/api/import/workbook", files={"file": ("w.xlsx", wb.read_bytes())})
+    assert prev.status_code == 200, prev.text
+    assert len(prev.json()["report"]) == 2
+    ok = client.post("/api/import/workbook?commit=true", files={"file": ("w.xlsx", wb.read_bytes())})
+    assert ok.status_code == 200
+    m = client.get("/api/months/2026-10").json()
+    scotia_before = m["cards"]["Scotia"]
+    assert scotia_before > 0
+    debits = client.get("/api/bank-debits").json()
+    assert {d["name"] for d in debits} >= {"Mortgage", "Gas", "Telus Mobility"}
+    # a real statement for the same card + month removes the hand-typed Scotia rows
+    s = parse_sample(client, "scotia_sample.txt")
+    s["month"] = "2026-10"
+    r = client.post("/api/import/commit", json={"statement": s})
+    assert r.json()["replaced_spreadsheet_rows"] > 0
+    assert client.get("/api/months/2026-10").json()["cards"]["Scotia"] == 15000
+
+
+def test_one_off_setting_controls_the_average(client):
+    login(client)
+    s = parse_sample(client, "scotia_sample.txt")
+    from server import db
+    with db.tx() as c:
+        vet = c.execute("SELECT id FROM items WHERE name='Vet'").fetchone()[0]
+    s["transactions"][0]["item_id"] = vet          # a Needs item
+    client.post("/api/import/commit", json={"statement": s})
+    e = client.get("/api/dashboard").json()["emergency"]
+    assert e["monthly_base"] == 10000 and e["fund_target"] == 60000      # default: count everything, 6 months
+    tid = client.get("/api/transactions?month=2026-01").json()[0]["id"]
+    client.patch(f"/api/transactions/{tid}", json={"one_off": True})
+    assert client.get("/api/dashboard").json()["emergency"]["fund_target"] == 60000   # still counted by default
+    client.put("/api/settings", json={"exclude_one_offs": "1"})
+    assert client.get("/api/dashboard").json()["emergency"]["monthly_base"] == 0
+
+
+def test_insurance_is_added_as_a_full_year_with_the_increase(client):
+    login(client)
+    s = parse_sample(client, "scotia_sample.txt")
+    from server import db
+    with db.tx() as c:
+        ins = c.execute("SELECT id FROM items WHERE name='House Insurance'").fetchone()[0]
+    s["transactions"][0]["item_id"] = ins           # the $100.00 line
+    client.post("/api/import/commit", json={"statement": s})
+    e = client.get("/api/dashboard").json()["emergency"]
+    # insurance is not averaged into needs; the last payment plus 10% is added once: 100.00 x 1.10 = 110.00
+    assert (e["monthly_base"], e["insurance_total"], e["fund_target"]) == (0, 11000, 11000)
+    client.put("/api/settings", json={"insurance_bump": "0"})
+    assert client.get("/api/dashboard").json()["emergency"]["fund_target"] == 10000
+
+
+def test_unused_is_income_minus_spending(client):
+    login(client)
+    s = parse_sample(client, "scotia_sample.txt")                  # $100 groceries + $50 subscription, month 2026-01
+    client.post("/api/import/commit", json={"statement": s})
+    assert client.get("/api/months/2026-01").json()["figures"]["unused"] is None   # no income entered yet
+    assert client.put("/api/months/2026-01/income", json={"Kirk": 100000, "Steph": 50000}).status_code == 200
+    f = client.get("/api/months/2026-01").json()["figures"]
+    assert (f["income"], f["needs"], f["wants"], f["unused"]) == (150000, 10000, 5000, 135000)
+    e = client.get("/api/dashboard").json()["emergency"]
+    assert e["unused_avg"] == 135000
+
+
+def test_workbook_months_keep_the_sheets_own_figures(client, tmp_path):
+    import openpyxl
+    login(client)
+    wb = openpyxl.Workbook(); wb.active.title = "Summary"
+    ws = wb.create_sheet("March 2026")
+    ws["A1"], ws["A2"], ws["B2"], ws["C2"], ws["A3"], ws["C3"] = "Groceries", "Save-on", "Scotia", 100, "Groceries Total", "=SUM(C2:C2)"
+    for r, (k, v) in enumerate([("Kirk", 5000), ("Steph", 2000), ("Income Total", 7000), ("Needs", 4000), ("Wants", 1000), ("Savings", 500), ("Unused", 1500)], start=4):
+        ws.cell(r, 5, k); ws.cell(r, 6, v)
+    path = tmp_path / "s.xlsx"; wb.save(path)
+    assert client.post("/api/import/workbook?commit=true", files={"file": ("s.xlsx", path.read_bytes())}).status_code == 200
+    f = client.get("/api/months/2026-03").json()["figures"]
+    assert f["legacy"] and (f["income"], f["needs"], f["unused"]) == (700000, 400000, 150000)
+    # once a real statement lands in that month, the app works it out from the lines instead
+    s = parse_sample(client, "scotia_sample.txt"); s["month"] = "2026-03"
+    client.post("/api/import/commit", json={"statement": s})
+    assert client.get("/api/months/2026-03").json()["figures"]["legacy"] is False
+
+
+REAL_WB = os.environ.get("TEST_WORKBOOK")
+
+
+@pytest.mark.skipif(not REAL_WB, reason="set TEST_WORKBOOK to your monthly workbook to run this")
+def test_real_workbook_matches_its_summary_tab(client):
+    login(client)
+    data = open(REAL_WB, "rb").read()
+    assert client.post("/api/import/workbook?commit=true", files={"file": ("w.xlsx", data)}).status_code == 200
+    e = client.get("/api/dashboard").json()["emergency"]
+    import openpyxl
+    sv = openpyxl.load_workbook(REAL_WB, data_only=True)["Summary"]
+    assert abs(e["monthly_base"] - round(sv["P2"].value * 100)) <= 1       # average needs
+    assert abs(e["unused_avg"] - round(sv["P5"].value * 100)) <= 1         # average unused
+
+
+def test_alberta_motor_is_never_guessed(client):
+    login(client)
+    from server import db, service
+    with db.tx() as c:
+        assert service.suggest_item(service.load_rules(c), "ALBERTA MOTOR ASSOC EDMONTON AB", 372100) is None
+
+
+def test_sheet_import_splits_the_two_ama_policies(client, tmp_path):
+    import openpyxl
+    login(client)
+    wb = openpyxl.Workbook(); wb.active.title = "Summary"
+    for name, amt in (("September 2026", 2997), ("October 2026", 3721)):
+        ws = wb.create_sheet(name)
+        for i, row in enumerate([("Miscellenious", None, None), ("AMA house Insurance", "Scotia", amt), ("Miscellenious Total", None, f"=SUM(C2:C2)")], 1):
+            for j, v in enumerate(row, 1):
+                if v is not None:
+                    ws.cell(i, j, v)
+    path = tmp_path / "ama.xlsx"; wb.save(path)
+    r = client.post("/api/import/workbook?commit=true", files={"file": ("ama.xlsx", path.read_bytes())})
+    assert r.status_code == 200, r.text
+    sep = client.get("/api/months/2026-09").json()
+    octo = client.get("/api/months/2026-10").json()
+    names = lambda m: {i["name"]: i["total"] for sec in m["sections"] for i in sec["items"]}
+    assert names(sep) == {"Car Insurance": 299700} and names(octo) == {"House Insurance": 372100}
+
+
+def test_emergency_fund_balance_is_compared_with_the_target(client):
+    login(client)
+    s = parse_sample(client, "scotia_sample.txt")
+    from server import db
+    with db.tx() as c:
+        s["transactions"][0]["item_id"] = c.execute("SELECT id FROM items WHERE name='Vet'").fetchone()[0]
+    client.post("/api/import/commit", json={"statement": s})
+    assert client.get("/api/dashboard").json()["fund"]["balance"] is None
+    client.put("/api/settings", json={"fund_balance": "30000"})            # $300.00 against a $600.00 target
+    f = client.get("/api/dashboard").json()["fund"]
+    assert (f["balance"], f["pct"], f["gap"], f["months_covered"]) == (30000, 50.0, 30000, 3.0) and f["balance_date"]
+
+
+def test_move_this_month_splits_joint_and_personal(client):
+    login(client)
+    client.post("/api/bank-debits", json={"name": "Mortgage", "amount": 130000, "account": "Joint"})
+    client.post("/api/bank-debits", json={"name": "Solar Loan", "amount": 24762, "account": "Bank Account"})
+    s = parse_sample(client, "scotia_sample.txt")
+    client.post("/api/import/commit", json={"statement": s})
+    client.put("/api/settings", json={"fund_balance": "0", "fund_months": "10"})
+    m = client.get("/api/dashboard").json()["moves"]
+    assert (m["joint_debits"], m["personal"]) == (130000, 24762)
+    assert m["joint"] == m["joint_cards"] + 130000
+    assert m["fund_months"] == 10 and m["fund_monthly"] * 10 >= m["fund_gap"] > 0
+
+
+def test_colour_palette_is_saved(client):
+    login(client)
+    assert client.put("/api/settings", json={"theme": "plum", "mode": "dark"}).json()["theme"] == "plum"
+    assert client.get("/api/settings").json()["mode"] == "dark"
+    assert client.put("/api/settings", json={"theme": "hotpink"}).status_code == 400
+
+
+def test_income_can_be_split_into_pay_and_dividends(client):
+    login(client)
+    s = parse_sample(client, "scotia_sample.txt")
+    client.post("/api/import/commit", json={"statement": s})
+    client.put("/api/months/2026-01/income", json={"Kirk": 100000, "Steph": 50000, "Dividends": 2500, "Other": 1000})
+    d = client.get("/api/months/2026-01").json()
+    assert d["incomes"] == {"Kirk": 100000, "Steph": 50000, "Dividends": 2500, "Other": 1000}
+    assert d["figures"]["income"] == 153500
+
+
+def test_emergency_savings_is_the_total_of_three_accounts(client):
+    login(client)
+    s = parse_sample(client, "scotia_sample.txt")
+    client.post("/api/import/commit", json={"statement": s})
+    client.put("/api/settings", json={"fund_atb": "400000", "fund_scotia": "600000", "fund_ws": "2500000"})
+    f = client.get("/api/dashboard").json()["fund"]
+    assert f["balance"] == 3500000 and [a["amount"] for a in f["accounts"]] == [400000, 600000, 2500000]
+    client.put("/api/settings", json={"fund_atb": ""})
+    assert client.get("/api/dashboard").json()["fund"]["balance"] == 3100000
+
+
+def test_backup_and_restore_round_trip(client):
+    login(client)
+    s = parse_sample(client, "scotia_sample.txt")
+    client.post("/api/import/commit", json={"statement": s})
+    client.put("/api/settings", json={"fund_atb": "123400"})
+    backup = client.get("/api/backup").content
+    assert client.get("/api/export.csv").text.startswith("Month,Date,Card")
+    client.put("/api/settings", json={"fund_atb": "5"})
+    assert client.post("/api/restore", files={"file": ("x.db", b"not a database")}).status_code == 400
+    assert client.post("/api/restore", files={"file": ("b.db", backup)}).status_code == 200
+    assert client.get("/api/settings").json()["fund_atb"] == "123400"
+    assert len(client.get("/api/months").json()) >= 1
+
+
+def test_common_merchants_sort_themselves(client):
+    login(client)
+    from server import db, service, merchants
+    with db.tx() as c:
+        rules = service.load_rules(c)
+        def where(desc):
+            iid = service.suggest_item(rules, desc, 1000) or merchants.guess(c, desc)
+            r = c.execute("SELECT s.name, i.name FROM items i JOIN sections s ON s.id=i.section_id WHERE i.id=?", (iid,)).fetchone() if iid else None
+            return tuple(r) if r else None
+        assert where("DOORDASH*TACO TIME 8003") == ("Restaurant", "Take-Out")
+        assert where("STARBUCKS #12345") == ("Restaurant", "Take-Out")
+        assert where("DAZN CANADA") == ("Subscription", "DAZN")
+        assert where("BOW VALLEY VET CLINIC") == ("Cats", "Vet")
+        assert where("TICKETMASTER CANADA") == ("Miscellaneous", "Tickets")
+        assert where("LONDON DRUGS #29") == ("Groceries", "London Drugs")
+        assert where("SHOPPERS DRUG MART #1") == ("Groceries", "Shoppers")   # the longer, older rule still wins
+        assert where("ESPRESSO HOUSE") is None and where("CORONATION PARK") is None
+
+
+def test_review_marks_guesses(client):
+    login(client)
+    from server import db, service
+    parsed = {"issuer": "Scotia", "period_end": "2026-12-09", "transactions": [
+        {"kind": "purchase", "description": "DOORDASH*BURGER BARN", "amount": 2500},
+        {"kind": "purchase", "description": "WHITE ROCK GRILL 123", "amount": 4000},
+        {"kind": "purchase", "description": "ZZ UNKNOWN SHOP", "amount": 900}]}
+    with db.tx() as c:
+        out = service.enrich_parsed(c, parsed)["transactions"]
+    assert [(t["item_id"] is not None, t["guess"]) for t in out] == [(True, 0), (True, 1), (False, 0)]
+
+
+def test_hand_entered_savings_count_in_the_month(client):
+    login(client)
+    s = parse_sample(client, "scotia_sample.txt")
+    client.post("/api/import/commit", json={"statement": s})
+    sav = [i for i in client.get("/api/lookups").json()["items"] if i["name"] == "Kirk"][0]["id"]
+    assert client.post("/api/transactions", json={"month": "2026-01", "item_id": sav, "amount": 50000, "description": "Savings transfer"}).status_code == 200
+    f = client.get("/api/months/2026-01").json()
+    assert f["buckets"]["savings"] == 50000
+    tid = [t for t in client.get("/api/transactions?month=2026-01").json() if t["source"] == "manual"][0]["id"]
+    assert client.delete(f"/api/transactions/{tid}").status_code == 200
+    assert client.get("/api/months/2026-01").json()["buckets"]["savings"] == 0
+
+
+def test_two_users_have_separate_data_and_first_login_flow(client):
+    r = client.post("/api/login", json={"username": "Angela", "password": "pw"})
+    assert r.json()["must_change"] is True
+    assert client.get("/api/dashboard").status_code == 403            # must choose a password first
+    assert client.post("/api/password", json={"password": "short"}).status_code == 400
+    assert client.post("/api/password", json={"password": "angela-secret-1"}).status_code == 200
+    assert client.get("/api/dashboard").status_code == 200
+    assert client.put("/api/months/2026-11/income", json={"Kirk": 100000}).status_code == 200
+    client.post("/api/logout")
+    login(client)                                                       # Kirk: his own sheet, no income
+    assert not client.get("/api/months/2026-11/overview").json()["figures"]["income"]
+    assert client.get("/api/users").status_code == 200
+    client.post("/api/logout")
+    login(client, "Angela", "angela-secret-1")
+    assert client.get("/api/users").status_code == 403
+    assert client.get("/api/months/2026-11/overview").json()["figures"]["income"] == 100000
+
+
+def test_balances_moves_paid_and_cards(client):
+    login(client)
+    assert client.put("/api/months/2026-11/balances", json={"joint": 50000, "kirk_chequing": 500000}).status_code == 200
+    did = client.post("/api/bank-debits", json={"name": "Solar Loan", "amount": 30000, "account": "Personal"}).json()["id"]
+    o = client.get("/api/months/2026-11/overview").json()
+    acc = {a["key"]: a for a in o["accounts"]}
+    assert acc["kirk_chequing"]["outflow"] == 30000 and acc["kirk_chequing"]["move_in"] == 0
+    assert acc["joint"]["move_in"] == 100000 - 50000 and o["missing_balances"]
+    assert not o["paid"]["complete"]
+    client.put(f"/api/months/2026-11/debits/{did}", json={"paid": True})
+    assert client.get("/api/months/2026-11/overview").json()["paid"]["complete"]
+    cid = client.post("/api/cards", json={"name": "CIBC Costco"}).json()["id"]
+    assert client.delete(f"/api/cards/{cid}").status_code == 200
+    assert client.put("/api/months/2026-11/income", json={"ET:Angela": 5000}).status_code == 200
+    assert client.get("/api/months/2026-11/overview").json()["figures"]["income"] == 5000
+
+
+def test_bank_debit_paid_from_any_of_four_accounts(client):
+    login(client)
+    did = client.post("/api/bank-debits", json={"name": "HELOC", "amount": 50000, "account": "kirk_savings"}).json()["id"]
+    assert client.post("/api/bank-debits", json={"name": "X", "amount": 1, "account": "nope"}).status_code == 400
+    o = client.get("/api/months/2026-11/overview").json()
+    acc = {a["key"]: a for a in o["accounts"]}
+    assert acc["kirk_savings"]["outflow"] == 50000 and acc["joint"]["outflow"] == 0
+    assert client.put(f"/api/bank-debits/{did}", json={"name": "HELOC", "amount": 50000, "account": "steph_savings"}).status_code == 200
+    assert client.get("/api/bank-debits").json()[0]["account"] == "steph_savings"
+
+
+def test_change_paid_from_on_the_month_list(client):
+    login(client)
+    did = client.post("/api/bank-debits", json={"name": "Mortgage", "amount": 130000, "account": "Joint"}).json()["id"]
+    assert client.patch(f"/api/bank-debits/{did}/account", json={"account": "kirk_savings"}).status_code == 200
+    d = [x for x in client.get("/api/months/2026-11/overview").json()["debits"] if x["id"] == did][0]
+    assert d["account_key"] == "kirk_savings"
+
+
+def test_search_across_months(client):
+    login(client)
+    from server import service
+    s = parse_sample(client, "scotia_sample.txt")
+    client.post("/api/import/commit", json={"statement": s})
+    assert client.get("/api/search?q=a").json()["count"] == 0          # too short
+    first = s["transactions"][0]["description"].split()[0]
+    r = client.get("/api/search", params={"q": first}).json()
+    assert r["count"] >= 1 and r["months"] and r["rows"][0]["month"]
+    assert client.get("/api/search?q=zzzznotfound").json()["count"] == 0
+
+
+def test_atb_sample_reconciles_with_two_cardholders():
+    r = parsers.parse_text((FIX / "atb_sample.txt").read_text())
+    assert r["issuer"] == "ATB Mastercard" and r["all_ok"]
+    assert r["period_start"] == "2026-11-19" and r["period_end"] == "2026-12-16"
+    assert r["new_balance"] == 37452 and r["payments"] == 243993
+    assert {t["sub_card"] for t in r["transactions"] if t["amount"] > 0} == {"1111", "2222"}
+    assert any(t["description"] == "PETRO-CANADA 39026 ROCKY VIEW AB" for t in r["transactions"])
+
+
+def test_cibc_costco_sample_reconciles_with_two_cards():
+    r = parsers.parse_text((FIX / "cibc_sample.txt").read_text())
+    assert r["issuer"] == "CIBC Costco" and r["all_ok"], r["checks"]
+    assert r["period_start"] == "2026-04-21" and r["period_end"] == "2026-05-20"
+    assert r["new_balance"] == 102523 and r["due_date"] == "2026-06-10"
+    assert {t["sub_card"] for t in r["transactions"] if t["amount"] > 0} == {"1111", "2222"}
+
+
+def test_general_reader_handles_other_banks_and_checks_totals():
+    a = parsers.parse_text((FIX / "other_bank_a.txt").read_text())
+    assert a.get("generic") and a["all_ok"], a["checks"]
+    assert a["issuer"] == "Northern Credit Union Visa" and a["account_last4"] == "9876"
+    assert a["period_end"] == "2026-11-11" and a["due_date"] == "2026-12-07"
+    assert [t["amount"] for t in a["transactions"]] == [645, 8210, -120000, 30185, -4500, 2500]
+    assert [t["kind"] for t in a["transactions"]][2:5] == ["payment", "purchase", "refund"]
+    b = parsers.parse_text((FIX / "other_bank_b.txt").read_text())
+    assert b["all_ok"] and b["transactions"][1]["amount"] == -50000       # a positive "PAYMENT" is still money paid in
+    assert b["transactions"][3]["amount"] == -3000                          # (30.00) is a credit
+    assert b["issuer"] == "Prairie Bank Mastercard"
+
+
+def test_general_reader_flags_a_wrong_balance_and_missing_balances():
+    txt = (FIX / "other_bank_a.txt").read_text().replace("$370.40", "$371.40")
+    assert not parsers.parse_text(txt)["all_ok"]
+    no_bal = "\n".join(ln for ln in (FIX / "other_bank_a.txt").read_text().splitlines() if "balance" not in ln.lower())
+    r = parsers.parse_text(no_bal)
+    assert not r["all_ok"] and "NOT verified" in r["checks"][0]["name"]
+
+
+def test_atb_card_is_named_atb_mastercard(client):
+    login(client)
+    r = client.get("/api/lookups")
+    names = [k["name"] for k in r.json()["cards"]]
+    assert "ATB Mastercard" in names and "ATB" not in names

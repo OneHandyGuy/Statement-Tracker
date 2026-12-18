@@ -384,14 +384,14 @@ document.addEventListener('input', e => {
 async function viewImport() {
   await loadLookups();
   const cardRows = L.cards.filter(k => k.kind === 'credit').map(k => `<div class="line"><span>${esc(k.name)}</span><button class="btn sm danger" data-act="card-del" data-id="${k.id}" data-name="${esc(k.name)}">Remove</button></div>`).join('');
-  $('#main').innerHTML = `<h1>Import statements</h1><p class="muted">Drop your Scotia or Simplii PDFs. You'll review every line before anything is saved.</p>
+  $('#main').innerHTML = `<h1>Import statements</h1><p class="muted">Drop your credit card statement PDFs. You'll review every line before anything is saved.</p>
    <div class="drop" id="drop"><p><strong>Drop PDF statements here</strong></p><p class="muted small">or</p>
    <label class="btn primary" style="display:inline-block;cursor:pointer;color:var(--brand-ink)">Choose files<input id="files" type="file" accept="application/pdf" multiple hidden></label>
-   <p id="busy" class="muted small" role="status"></p></div><div id="imp" style="margin-top:16px"></div>
+   <p id="busy" class="muted small" role="status"></p></div><datalist id="cardlist">${L.cards.filter(k => k.kind === 'credit').map(k => `<option value="${esc(k.name)}">`).join('')}</datalist><div id="imp" style="margin-top:16px"></div>
    <div class="card"><h2>Your cards</h2><p class="muted small">These show under "Credit cards to pay". Removing a card only hides it from now on. Every past statement and charge stays.</p>
     <div class="divider">${cardRows || '<p class="muted small">No cards yet.</p>'}</div>
     <form class="row" data-act="card-add" style="margin-top:10px"><input name="name" placeholder="Card name, e.g. CIBC Costco" required aria-label="New card name" maxlength="40"><button class="btn sm primary">Add card</button></form>
-    <p class="small muted" style="margin-top:8px">The PDF reader knows Scotia and Simplii layouts. For another bank, add the card here and type its charges in by hand with "Add an entry" on the month. Send me a sample statement and I can teach the app that layout.</p></div>`;
+    <p class="small muted" style="margin-top:8px">Scotia, Simplii, ATB Mastercard and CIBC Costco statements are read exactly. Any other bank goes through a general reader, which checks the lines against the statement's own balances and shows you every line to confirm before saving.</p></div>`;
   const drop = $('#drop');
   drop.addEventListener('dragover', e => { e.preventDefault(); drop.classList.add('over'); });
   drop.addEventListener('dragleave', () => drop.classList.remove('over'));
@@ -426,6 +426,8 @@ function stmtView(s, i) {
         <label class="oo"><input type="checkbox" data-act="oneoff" data-i="${i}" data-j="${j}" ${t.one_off ? 'checked' : ''}> one-off</label>` : `<span class="small">${t.kind === 'payment' ? 'Payment to the card (not spending)' : 'Cash back transfer (not spending)'}</span>`}</div></div>`;
   }).join('');
   return `<div class="card"><div class="row between"><h2>${esc(s.issuer)} •••• ${esc(s.account_last4 || '')}</h2><span class="pill ${bad ? 'bad' : 'ok'}">${bad ? bad + ' check' + (bad === 1 ? '' : 's') + ' failed' : 'Every dollar matches'}</span></div>
+   ${s.generic ? `<div class="note">This bank's layout isn't one I know yet, so I read it with the general reader. Check every line against your PDF. The card name below decides which card these charges go on.
+     <div class="row" style="margin-top:8px"><div class="field"><label for="iss${i}">Card name</label><input id="iss${i}" list="cardlist" value="${esc(s.issuer)}" data-act="issuer" data-i="${i}" maxlength="40"></div></div></div>` : ''}
    <p class="muted small">${esc(dlabel(s.period_start))} to ${esc(dlabel(s.period_end))} · new balance ${money(s.new_balance)} · due ${esc(dlabel(s.due_date) || 'unknown')} · ${esc(s.filename)}</p>
    ${s.duplicate_of ? `<div class="note">This statement is already saved. <label style="display:inline"><input type="checkbox" data-act="replace" data-i="${i}" ${s.replace ? 'checked' : ''}> Replace the saved copy</label></div>` : ''}
    <ul class="checks">${s.checks.map(c => `<li><span class="mark ${c.ok ? 'ok' : 'bad'}">${c.ok ? '✓' : '✗'}</span>${esc(c.name)}${c.ok ? '' : ` <span class="small">(statement ${money(c.expected)}, found ${money(c.actual)})</span>`}</li>`).join('')}</ul>
@@ -589,6 +591,7 @@ document.addEventListener('change', async e => {
   if (a === 'assign') { const tx = IMP[+t.dataset.i].transactions[+t.dataset.j]; tx.item_id = t.value ? +t.value : null; renderImp(); }
   else if (a === 'oneoff') IMP[+t.dataset.i].transactions[+t.dataset.j].one_off = t.checked ? 1 : 0;
   else if (a === 'month') IMP[+t.dataset.i].month = t.value;
+  else if (a === 'issuer') { const st = IMP[+t.dataset.i]; st.issuer = t.value.trim() || st.issuer; }
   else if (a === 'replace') { IMP[+t.dataset.i].replace = t.checked; renderImp(); }
   else if (a === 'force') { IMP[+t.dataset.i].force = t.checked; renderImp(); }
   else if (a === 'remember') REMEMBER = t.checked;

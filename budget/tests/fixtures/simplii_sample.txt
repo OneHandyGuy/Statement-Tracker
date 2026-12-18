@@ -1,0 +1,25 @@
+                              Simplii FinancialTM
+                              Cash Back Visa* Card                                                  Account number
+                                                                                                    4000 XXXX XXXX 2222
+                                                                                                    January statement period
+                                                                                                    December 11 to January 10, 2026
+                              Previous balance                                      $30.00
+                                  Payments                                $30.00
+                                  Other credits                              0.00
+                                  Purchases                                  60.00
+                                  Cash advances                               0.00
+                                  Interest                                    0.00
+                                  Fees                                        0.00
+                              New balance                                       =            $60.00
+                              Current month's minimum payment                                                 $10.00
+                              Please pay this amount by Feb 01, 2026
+         Your payments
+         Trans            Post
+         date             date             Description                                                                  Amount($)
+         Dec 26           Dec 27           PAYMENT THANK YOU/PAIEMENT MERCI                                                  30.00
+         Total payments                                                                                                     $30.00
+         Your new charges and credits
+         Card number 4000 XXXX XXXX 2222
+         Dec 12           Dec 14 Ý DAIRY QUEEN #1 AIRDRIE AB                                          Restaurants              45.00
+         Jan 3            Jan 4 Ý SHOPPERS DRUG MART 232 AIRDRIE AB                                   Health and Education     15.00
+         Total for 4000 XXXX XXXX 2222                                                                                         $60.00

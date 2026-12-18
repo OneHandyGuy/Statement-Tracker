@@ -1,0 +1,23 @@
+                    NORTHERN CREDIT UNION VISA
+                    Account number: 4500 12XX XXXX 9876
+
+Statement period: Oct 12, 2026 to Nov 11, 2026
+Statement date: Nov 11, 2026
+
+Previous balance                                             $1,200.00
+Payments and credits                                        -$1,245.00
+Purchases                                                      $415.40
+New balance                                                    $370.40
+Minimum payment due                                             $10.00
+Payment due date                                           Dec 07, 2026
+
+Transactions
+Trans date   Post date   Description                                         Amount
+Oct 14       Oct 15      TIM HORTONS #1234 CALGARY AB                          6.45
+Oct 20       Oct 21      SHELL C1234 AIRDRIE AB                               82.10
+Oct 22       Oct 23      PAYMENT - THANK YOU                               1,200.00-
+Oct 25       Oct 26      AMAZON.CA ORDER                                     301.85
+Nov 02       Nov 03      RETURN - AMAZON.CA                                   45.00-
+Nov 08       Nov 09      SAVE ON FOODS #55 AIRDRIE AB                         25.00
+
+Page 1 of 2

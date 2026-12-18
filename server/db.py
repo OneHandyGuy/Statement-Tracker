@@ -100,7 +100,7 @@ RULES = [
     ("CHEXY", "Utilities", "House Taxes", 39427), ("CHEXY", "Utilities", "Day Care", 44832),
     ("INTEREST", "Adjustments", "Interest & Fees"),
 ]
-CARDS = [("Scotia", "credit"), ("Simplii", "credit"), ("CIBC Costco", "credit"), ("ATB", "credit"), ("Bank Account", "bank")]
+CARDS = [("Scotia", "credit"), ("Simplii", "credit"), ("CIBC Costco", "credit"), ("ATB Mastercard", "credit"), ("Bank Account", "bank")]
 DEFAULT_SETTINGS = {"avg_months": "12", "fund_multiple": "6", "avg_basis": "needs", "insurance_bump": "10", "exclude_one_offs": "0", "fund_balance": "", "fund_atb": "", "fund_scotia": "", "fund_ws": "", "fund_balance_date": "", "fund_months": "12", "theme": "forest", "mode": "auto", "nav": "left",
     "float_kirk_savings": "400000", "float_kirk_chequing": "100000", "float_joint": "100000", "float_steph_savings": "0",
     "name_kirk_savings": "My savings", "name_kirk_chequing": "Personal chequing", "name_joint": "Joint chequing", "name_steph_savings": "Steph's savings",
@@ -166,6 +166,8 @@ def init(path=None):
         from . import merchants
         c.execute("UPDATE OR IGNORE bank_debits SET name='Achievement Notes Loan' WHERE lower(name) LIKE '%achievement%notes%loan%' AND name<>'Achievement Notes Loan'")
         c.execute("UPDATE OR IGNORE items SET name='Achievement Notes Loan' WHERE lower(name) LIKE '%achievement%notes%loan%' AND name<>'Achievement Notes Loan'")
+        # The ATB credit card is called "ATB Mastercard" so it is never mixed up with the ATB bank accounts.
+        c.execute("UPDATE OR IGNORE cards SET name='ATB Mastercard' WHERE name='ATB' AND kind='credit'")
         merchants.install(c)
 
 
