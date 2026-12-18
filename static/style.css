@@ -1,3 +1,4 @@
+@font-face{font-family:"Gelasio";font-weight:700;font-display:swap;src:url(/fonts/Gelasio-Bold.woff2) format("woff2")}
 @font-face{font-family:"Fira Sans";font-weight:300;font-display:swap;src:url(/fonts/FiraSans-Light.woff2) format("woff2")}
 @font-face{font-family:"Fira Sans";font-weight:400;font-display:swap;src:url(/fonts/FiraSans-Regular.woff2) format("woff2")}
 @font-face{font-family:"Fira Sans";font-weight:500;font-display:swap;src:url(/fonts/FiraSans-Medium.woff2) format("woff2")}
@@ -451,3 +452,28 @@ main{outline:0!important}
 .nsub:hover{color:var(--ink)}.nsub.on{color:var(--brand);font-weight:600;background:color-mix(in srgb,var(--brand) 12%,transparent)}
 form[data-act=user-add] .field,form[data-act=user-add] .field.sm{flex:1 1 160px}
 form[data-act=user-add] .btn{margin-bottom:2px}
+
+.logo{width:1.25em;height:1.25em;border-radius:22%;vertical-align:-.25em}.nav .brand .logo{width:26px;height:26px;margin-right:6px;vertical-align:middle}
+
+/* Clear Money banner: glass pill that follows the theme */
+.bannerlogo{display:inline-flex;align-items:center;gap:10px;padding:5px 18px 5px 5px;border-radius:999px;background:color-mix(in srgb,var(--bg) 55%,transparent);border:1px solid color-mix(in srgb,var(--ink) 16%,transparent);border-top-color:color-mix(in srgb,#fff 40%,transparent);-webkit-backdrop-filter:blur(14px) saturate(1.3);backdrop-filter:blur(14px) saturate(1.3);box-shadow:0 1px 0 rgba(255,255,255,.25) inset,0 4px 14px rgba(0,0,0,.08)}
+.bannerlogo .bl-mark{width:34px;height:34px;border-radius:24%}
+.bannerlogo .bl-word{font-size:1.15rem;font-weight:700;letter-spacing:-.01em;line-height:1;white-space:nowrap}
+.bannerlogo b{color:var(--ink)}.bannerlogo i{font-style:normal;color:var(--brand)}
+.nav .brand{margin:0 0 18px!important}
+.loginbanner{display:flex;justify-content:center;margin:0 0 6px}.loginbanner .bannerlogo{padding-right:22px}.loginbanner .bl-mark{width:44px;height:44px}.loginbanner .bl-word{font-size:1.5rem}
+.topbanner{position:absolute;top:calc(8px + env(safe-area-inset-top));left:12px;z-index:9;display:none}
+@media(max-width:859px){.topbanner{display:block}body[data-nav=top] .topbanner{display:none}main{padding-top:calc(56px + env(safe-area-inset-top))}}
+@media(max-width:420px){.topbanner .bl-word{font-size:1rem}.topbanner .bl-mark{width:28px;height:28px}}
+.bannerlogo i{color:#c28a1c}
+:root[data-mode=dark] .bannerlogo i{color:#e8b84a}
+.bannerlogo{padding:9px 22px}.loginbanner .bannerlogo{padding:12px 28px}.bannerlogo .bl-word{font-size:1.2rem}
+@media(max-width:420px){.topbanner .bannerlogo{padding:7px 16px}}
+
+/* plain wordmark, no pill: white in dark mode, ink in light mode */
+.bannerlogo{background:none!important;border:0!important;box-shadow:none!important;-webkit-backdrop-filter:none!important;backdrop-filter:none!important;padding:4px 2px!important}
+.bannerlogo .bl-word{color:var(--ink);font-size:1.3rem;font-weight:700}
+:root[data-mode=dark] .bannerlogo .bl-word{color:#fff}
+.loginbanner .bannerlogo{padding:4px!important}.loginbanner .bl-word{font-size:1.8rem}
+
+.bannerlogo .bl-word{font-family:"Gelasio",Georgia,"Times New Roman",serif;font-weight:700;letter-spacing:-.01em}

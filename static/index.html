@@ -3,21 +3,21 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Statement Tracker</title>
+<title>Clear Money</title>
 <meta name="theme-color" content="#f3eee2">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-title" content="Tracker">
+<meta name="apple-mobile-web-app-title" content="Clear Money">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="icon" href="/icon-192.png">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
-<link rel="stylesheet" href="/style.css?v=30">
+<link rel="stylesheet" href="/style.css?v=37">
 </head>
 <body data-nav="left">
 <div id="login" class="login" hidden>
   <form id="loginForm" class="login-card">
-    <h1>Statement Tracker</h1>
+    <h1 class="loginbanner"><span class="bannerlogo"><span class="bl-word">Clear Money</span></span></h1>
     <p class="muted">Sign in to see your cards and spending.</p>
     <label for="un">Username</label>
     <input id="un" autocomplete="username" autocapitalize="none" required>
@@ -42,7 +42,7 @@
 </div>
 <div id="shell" class="shell" hidden>
   <nav id="nav" class="nav" aria-label="Main">
-    <div class="brand">Statement Tracker</div>
+    <div class="brand"><span class="bannerlogo"><span class="bl-word">Clear Money</span></span></div>
     <a href="#home" data-tab="home"><span class="ic">&#9673;</span><span>Home</span></a>
     <a href="#import" data-tab="import"><span class="ic">&#8682;</span><span class="lg">Import statements</span><span class="sh">Import</span></a>
     <a href="#setup" data-tab="setup"><span class="ic">&#9881;</span><span>Setup</span></a>
@@ -50,9 +50,10 @@
   </nav>
   <div id="userbox" class="userbox" hidden><button type="button" id="ubtn" data-act="user-menu" aria-haspopup="true" aria-expanded="false"><span class="lead">Logged in as </span><strong id="uname"></strong> <span aria-hidden="true">▾</span></button>
     <div id="umenu" class="umenu" hidden><a href="#account">Account settings</a><button type="button" data-act="logout">Log out</button></div></div>
+  <div id="topbanner" class="topbanner" aria-hidden="true"><span class="bannerlogo"><span class="bl-word">Clear Money</span></span></div>
   <main id="main" tabindex="-1"></main>
 </div>
 <div id="toast" class="toast" role="status" aria-live="polite"></div>
-<script src="/app.js?v=30"></script>
+<script src="/app.js?v=37"></script>
 </body>
 </html>

@@ -37,7 +37,7 @@ async def lifespan(a):
     yield
 
 
-app = FastAPI(title="Statement Tracker", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
+app = FastAPI(title="Clear Money", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
 
 
 # ------------------------------------------------------------------ auth
