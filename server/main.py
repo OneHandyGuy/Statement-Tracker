@@ -81,6 +81,9 @@ def require_login(request: Request):
     u = current_user(request)
     if u["must_change"] and request.url.path != "/api/password":
         raise HTTPException(403, "Choose your own password first.")
+    if u.get("share_of") and not u.get("can_edit", 1) and request.method not in ("GET", "HEAD", "OPTIONS") \
+            and request.url.path not in ("/api/password", "/api/logout"):
+        raise HTTPException(403, "You can look at these books but not change them.")
     return u
 
 
@@ -131,8 +134,10 @@ def logout(response: Response):
 def me(request: Request):
     try:
         u = current_user(request)
+        o = users.owner(u)
         return {"signed_in": True, "user": u["display"], "username": u["username"], "admin": bool(u["is_admin"]),
-                "must_change": bool(u["must_change"])}
+                "must_change": bool(u["must_change"]),
+                "books": o["display"] if o["username"] != u["username"] else None, "can_edit": bool(u.get("can_edit", 1)) if o["username"] != u["username"] else True}
     except HTTPException:
         return {"signed_in": False}
 
@@ -171,6 +176,13 @@ class NewUser(BaseModel):
     username: str
     password: str
     admin: bool = False
+    share_with: Optional[str] = None
+    can_edit: bool = True
+
+
+class ShareIn(BaseModel):
+    share_with: Optional[str] = None
+    can_edit: bool = True
 
 
 @app.get("/api/users", dependencies=admin)
@@ -181,7 +193,18 @@ def list_users():
 @app.post("/api/users", dependencies=admin)
 def add_user(body: NewUser):
     try:
-        users.add(body.username, body.password, body.admin)
+        users.add(body.username, body.password, body.admin, body.share_with or None, body.can_edit)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return {"ok": True}
+
+
+@app.put("/api/users/{name}/share", dependencies=admin)
+def share_user(name: str, body: ShareIn):
+    if not users.get(name):
+        raise HTTPException(404, "No such user.")
+    try:
+        users.set_share(name.lower(), body.share_with or None, body.can_edit)
     except ValueError as e:
         raise HTTPException(400, str(e))
     return {"ok": True}
@@ -213,7 +236,7 @@ def lookups(c):
     sections = [dict(r) for r in c.execute("SELECT * FROM sections ORDER BY sort")]
     items = [dict(r) for r in c.execute("SELECT i.*, s.name AS section FROM items i JOIN sections s ON s.id=i.section_id ORDER BY s.sort, i.sort, i.name")]
     cards = [dict(r) for r in c.execute("SELECT * FROM cards WHERE active=1 ORDER BY id")]
-    return dict(sections=sections, items=items, cards=cards)
+    return dict(sections=sections, items=items, cards=cards, accounts=db.accounts(c))
 
 
 @app.get("/api/lookups", dependencies=auth)
@@ -265,7 +288,7 @@ class CommitIn(BaseModel):
 def import_commit(body: CommitIn, request: Request, c=Depends(conn)):
     try:
         sid, removed = service.commit_statement(c, body.statement, body.replace, body.statement.get("filename"))
-        _store_pdf(c, request.state.user, sid, body.statement.get("pdf_token"))
+        _store_pdf(c, users.owner(request.state.user), sid, body.statement.get("pdf_token"))
     except FileExistsError as e:
         raise HTTPException(409, "This statement is already saved. Replace it?")
     except (ValueError, KeyError) as e:
@@ -387,6 +410,8 @@ class TxnPatch(BaseModel):
     item_id: Optional[int] = None
     one_off: Optional[bool] = None
     remember: bool = False
+    amount: Optional[int] = None          # entries typed in by hand can be corrected
+    description: Optional[str] = None
 
 
 @app.patch("/api/transactions/{tid}", dependencies=auth)
@@ -400,6 +425,15 @@ def patch_txn(tid: int, body: TxnPatch, c=Depends(conn)):
             service.remember_rules(c, [dict(description=t["description"], item_id=body.item_id)])
     if body.one_off is not None:
         c.execute("UPDATE transactions SET one_off=? WHERE id=?", (1 if body.one_off else 0, tid))
+    if body.amount is not None or body.description is not None:
+        if t["source"] != "manual":
+            raise HTTPException(400, "Lines from a statement can't be changed. Fix them by re-importing, or file them under another category.")
+        if body.amount is not None:
+            if body.amount == 0 or abs(body.amount) > 10**10:
+                raise HTTPException(400, "Enter an amount.")
+            c.execute("UPDATE transactions SET amount=? WHERE id=?", (body.amount, tid))
+        if body.description is not None:
+            c.execute("UPDATE transactions SET description=? WHERE id=?", ((body.description.strip() or "Entered by hand")[:120], tid))
     return {"ok": True}
 
 
@@ -473,7 +507,20 @@ def add_section(body: SectionIn, c=Depends(conn)):
 
 @app.patch("/api/sections/{sid}", dependencies=auth)
 def patch_section(sid: int, body: SectionIn, c=Depends(conn)):
-    c.execute("UPDATE sections SET name=?, bucket=? WHERE id=?", (body.name.strip(), body.bucket, sid))
+    if body.bucket not in ("needs", "wants", "savings", "moneyback", "none") or not body.name.strip():
+        raise HTTPException(400, "Give the section a name and a type.")
+    try:
+        c.execute("UPDATE sections SET name=?, bucket=? WHERE id=?", (body.name.strip(), body.bucket, sid))
+    except Exception:
+        raise HTTPException(400, "A section with that name already exists.")
+    return {"ok": True}
+
+
+@app.delete("/api/sections/{sid}", dependencies=auth)
+def delete_section(sid: int, c=Depends(conn)):
+    if c.execute("SELECT 1 FROM items WHERE section_id=? LIMIT 1", (sid,)).fetchone():
+        raise HTTPException(400, "This section still has categories. Remove or move them first.")
+    c.execute("DELETE FROM sections WHERE id=?", (sid,))
     return {"ok": True}
 
 
@@ -504,8 +551,11 @@ def patch_item(iid: int, body: ItemIn, c=Depends(conn)):
 
 @app.delete("/api/items/{iid}", dependencies=auth)
 def delete_item(iid: int, c=Depends(conn)):
-    if c.execute("SELECT 1 FROM transactions WHERE item_id=? LIMIT 1", (iid,)).fetchone():
-        raise HTTPException(400, "This category has transactions. Move them to another category first.")
+    n = c.execute("SELECT COUNT(*) FROM transactions WHERE item_id=?", (iid,)).fetchone()[0]
+    if n:
+        raise HTTPException(400, f"This category has {n} charge{'s' if n != 1 else ''}. Move them to another category first.")
+    if c.execute("SELECT 1 FROM bank_debits WHERE item_id=? LIMIT 1", (iid,)).fetchone():
+        raise HTTPException(400, "A bank debit files under this category. Change that first.")
     c.execute("DELETE FROM items WHERE id=?", (iid,))
     return {"ok": True}
 
@@ -531,6 +581,20 @@ def add_rule(body: RuleIn, c=Depends(conn)):
     return {"ok": True}
 
 
+@app.put("/api/rules/{rid}", dependencies=auth)
+def edit_rule(rid: int, body: RuleIn, c=Depends(conn)):
+    pat = service.norm_desc(body.pattern)
+    if len(pat) < 3:
+        raise HTTPException(400, "A rule needs at least 3 characters to match.")
+    if not c.execute("SELECT 1 FROM rules WHERE id=?", (rid,)).fetchone():
+        raise HTTPException(404, "No such rule.")
+    try:
+        c.execute("UPDATE rules SET pattern=?, item_id=?, amount=? WHERE id=?", (pat, body.item_id, body.amount, rid))
+    except Exception:
+        raise HTTPException(400, "Another rule already uses that text.")
+    return {"ok": True}
+
+
 @app.delete("/api/rules/{rid}", dependencies=auth)
 def delete_rule(rid: int, c=Depends(conn)):
     c.execute("DELETE FROM rules WHERE id=?", (rid,))
@@ -542,14 +606,18 @@ def get_debits(c=Depends(conn)):
     return [dict(r) for r in c.execute("SELECT * FROM bank_debits ORDER BY COALESCE(day_of_month,99), name")]
 
 
-def _clean_account(v):
+def _clean_account(v, c):
     if v in (None, ""):
         return None
-    if v in db.ACCOUNT_KEYS:
+    keys = {a["key"] for a in db.accounts(c)}
+    if v in keys:
         return v
     if v == "Bank Account":
         return v
-    return {"Joint": "joint", "Personal": "kirk_chequing"}.get(v, None) or (_ for _ in ()).throw(HTTPException(400, "Unknown account."))
+    legacy = {"Joint": "joint", "Personal": "kirk_chequing"}.get(v)
+    if legacy and legacy in keys:
+        return legacy
+    raise HTTPException(400, "Unknown account.")
 
 
 class DebitIn(BaseModel):
@@ -565,14 +633,14 @@ class DebitIn(BaseModel):
 @app.post("/api/bank-debits", dependencies=auth)
 def add_debit(body: DebitIn, c=Depends(conn)):
     cur = c.execute("INSERT INTO bank_debits(name,amount,day_of_month,account,item_id,active,note) VALUES(?,?,?,?,?,?,?)",
-                    (body.name.strip(), body.amount, body.day_of_month, _clean_account(body.account), body.item_id, int(body.active), body.note))
+                    (body.name.strip(), body.amount, body.day_of_month, _clean_account(body.account, c), body.item_id, int(body.active), body.note))
     return {"id": cur.lastrowid}
 
 
 @app.put("/api/bank-debits/{did}", dependencies=auth)
 def put_debit(did: int, body: DebitIn, c=Depends(conn)):
     c.execute("UPDATE bank_debits SET name=?,amount=?,day_of_month=?,account=?,item_id=?,active=?,note=? WHERE id=?",
-              (body.name.strip(), body.amount, body.day_of_month, _clean_account(body.account), body.item_id, int(body.active), body.note, did))
+              (body.name.strip(), body.amount, body.day_of_month, _clean_account(body.account, c), body.item_id, int(body.active), body.note, did))
     return {"ok": True}
 
 
@@ -582,7 +650,7 @@ class DebitAccount(BaseModel):
 
 @app.patch("/api/bank-debits/{did}/account", dependencies=auth)
 def patch_debit_account(did: int, body: DebitAccount, c=Depends(conn)):
-    c.execute("UPDATE bank_debits SET account=? WHERE id=?", (_clean_account(body.account), did))
+    c.execute("UPDATE bank_debits SET account=? WHERE id=?", (_clean_account(body.account, c), did))
     return {"ok": True}
 
 
@@ -590,6 +658,131 @@ def patch_debit_account(did: int, body: DebitAccount, c=Depends(conn)):
 def del_debit(did: int, c=Depends(conn)):
     c.execute("DELETE FROM bank_debits WHERE id=?", (did,))
     return {"ok": True}
+
+
+class AccountIn(BaseModel):
+    name: Optional[str] = None
+    float: Optional[int] = None
+
+
+def _acct_name(v):
+    v = (v or "").strip()
+    if not (1 <= len(v) <= 30):
+        raise HTTPException(400, "Give the account a short name.")
+    return v
+
+
+@app.get("/api/accounts", dependencies=auth)
+def get_accounts(c=Depends(conn)):
+    return db.accounts(c)
+
+
+@app.post("/api/accounts", dependencies=auth)
+def add_account(body: AccountIn, c=Depends(conn)):
+    name = _acct_name(body.name)
+    flt = body.float or 0
+    if flt < 0:
+        raise HTTPException(400, "The float can't be negative.")
+    if c.execute("SELECT 1 FROM accounts WHERE active=1 AND lower(name)=lower(?)", (name,)).fetchone():
+        raise HTTPException(400, "You already have an account with that name.")
+    key = "a" + secrets.token_hex(4)
+    nxt = (c.execute("SELECT COALESCE(MAX(sort),-1)+1 FROM accounts").fetchone()[0])
+    c.execute("INSERT INTO accounts(key,name,float,sort) VALUES(?,?,?,?)", (key, name, flt, nxt))
+    return {"key": key}
+
+
+@app.patch("/api/accounts/{key}", dependencies=auth)
+def edit_account(key: str, body: AccountIn, c=Depends(conn)):
+    if not c.execute("SELECT 1 FROM accounts WHERE key=? AND active=1", (key,)).fetchone():
+        raise HTTPException(404, "No such account.")
+    if body.name is not None:
+        name = _acct_name(body.name)
+        if c.execute("SELECT 1 FROM accounts WHERE active=1 AND key<>? AND lower(name)=lower(?)", (key, name)).fetchone():
+            raise HTTPException(400, "You already have an account with that name.")
+        c.execute("UPDATE accounts SET name=? WHERE key=?", (name, key))
+    if body.float is not None:
+        if body.float < 0:
+            raise HTTPException(400, "The float can't be negative.")
+        c.execute("UPDATE accounts SET float=? WHERE key=?", (body.float, key))
+    return {"ok": True}
+
+
+@app.delete("/api/accounts/{key}", dependencies=auth)
+def delete_account(key: str, c=Depends(conn)):
+    """Hide the account from now on. Past balances stay in the history. Bank debits that left from it move to the account the cards are paid from."""
+    left = [a["key"] for a in db.accounts(c) if a["key"] != key]
+    if key not in {a["key"] for a in db.accounts(c)}:
+        raise HTTPException(404, "No such account.")
+    if not left:
+        raise HTTPException(400, "Keep at least one account.")
+    cards_acct = db.settings(c).get("cards_account")
+    if cards_acct == key or cards_acct not in left:
+        cards_acct = left[0]
+        c.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('cards_account',?)", (cards_acct,))
+    c.execute("UPDATE bank_debits SET account=? WHERE account=?", (cards_acct, key))
+    c.execute("UPDATE accounts SET active=0 WHERE key=?", (key,))
+    return {"ok": True, "moved_to": cards_acct}
+
+
+class PersonIn(BaseModel):
+    name: str
+    new_name: Optional[str] = None
+
+
+def _people(c):
+    import json
+    try:
+        return list(json.loads(db.settings(c).get("etransfer_people") or "[]"))
+    except Exception:
+        return []
+
+
+def _save_people(c, people):
+    import json
+    c.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('etransfer_people',?)", (json.dumps(people),))
+
+
+def _person(v):
+    v = (v or "").strip()
+    if not (1 <= len(v) <= 40) or "," in v:
+        raise HTTPException(400, "Give the person a short name, without commas.")
+    return v
+
+
+@app.post("/api/etransfer-people", dependencies=auth)
+def add_person(body: PersonIn, c=Depends(conn)):
+    name, people = _person(body.name), _people(c)
+    if name.lower() in [p.lower() for p in people]:
+        raise HTTPException(400, "That person is already in the list.")
+    if len(people) >= 30:
+        raise HTTPException(400, "That's plenty of people. Remove one first.")
+    _save_people(c, people + [name])
+    return {"people": people + [name]}
+
+
+@app.patch("/api/etransfer-people", dependencies=auth)
+def rename_person(body: PersonIn, c=Depends(conn)):
+    old, new, people = body.name, _person(body.new_name), _people(c)
+    if old not in people:
+        raise HTTPException(404, "No such person.")
+    if new.lower() != old.lower() and new.lower() in [p.lower() for p in people]:
+        raise HTTPException(400, "That person is already in the list.")
+    people = [new if p == old else p for p in people]
+    _save_people(c, people)
+    # earlier months keep their amounts under the new name
+    c.execute("UPDATE OR REPLACE incomes SET name=? WHERE name=?", ("ET:" + new, "ET:" + old))
+    return {"people": people}
+
+
+@app.delete("/api/etransfer-people", dependencies=auth)
+def remove_person(body: PersonIn, c=Depends(conn)):
+    """Hide the person from the Income tab. Amounts already entered stay in the totals."""
+    people = _people(c)
+    if body.name not in people:
+        raise HTTPException(404, "No such person.")
+    people = [p for p in people if p != body.name]
+    _save_people(c, people)
+    return {"people": people}
 
 
 @app.get("/api/settings", dependencies=auth)
@@ -614,8 +807,12 @@ def put_settings(body: dict, c=Depends(conn)):
             if v not in ("left", "top"):
                 raise HTTPException(400, "Menu position must be left or top.")
             c.execute("INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)", (k, v)); continue
-        if k.startswith("name_"):
+        if k.startswith("name_") or k.startswith("pay_label_"):
             c.execute("INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)", (k, str(v).strip()[:30] or db.DEFAULT_SETTINGS[k])); continue
+        if k == "cards_account":
+            if v not in {a["key"] for a in db.accounts(c)}:
+                raise HTTPException(400, "Pick one of your accounts.")
+            c.execute("INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)", (k, v)); continue
         if k == "etransfer_people":
             import json
             try:
@@ -737,7 +934,7 @@ def _store_pdf(c, user, sid, token):
 @app.get("/api/statements/{sid}/pdf", dependencies=auth)
 def statement_pdf(sid: int, request: Request, c=Depends(conn)):
     r = c.execute("SELECT pdf_file FROM statements WHERE id=?", (sid,)).fetchone()
-    if not r or not r["pdf_file"] or not r["pdf_file"].startswith("files/" + request.state.user["username"] + "/"):
+    if not r or not r["pdf_file"] or not r["pdf_file"].startswith("files/" + users.owner(request.state.user)["username"] + "/"):
         raise HTTPException(404, "The PDF for this statement wasn't saved.")
     p = Path(db.DATA_DIR) / r["pdf_file"]
     if not p.exists():
@@ -762,6 +959,17 @@ def add_card(body: CardIn, c=Depends(conn)):
     return {"id": c.execute("INSERT INTO cards(name,kind,active) VALUES(?,'credit',1)", (name,)).lastrowid}
 
 
+@app.patch("/api/cards/{cid}", dependencies=auth)
+def rename_card(cid: int, body: CardIn, c=Depends(conn)):
+    name = body.name.strip()
+    if not (1 <= len(name) <= 40):
+        raise HTTPException(400, "Give the card a short name.")
+    if c.execute("SELECT 1 FROM cards WHERE lower(name)=lower(?) AND id<>?", (name, cid)).fetchone():
+        raise HTTPException(400, "You already have a card with that name.")
+    c.execute("UPDATE cards SET name=? WHERE id=? AND kind='credit'", (name, cid))
+    return {"ok": True}
+
+
 @app.delete("/api/cards/{cid}", dependencies=auth)
 def remove_card(cid: int, c=Depends(conn)):
     """Hide the card from now on. Its statements and charges stay, so past months and averages don't change."""
@@ -778,7 +986,7 @@ def month_overview(month: str, c=Depends(conn)):
 @app.put("/api/months/{month}/balances", dependencies=auth)
 def put_balances(month: str, body: dict, c=Depends(conn)):
     for k, v in body.items():
-        if k not in db.ACCOUNT_KEYS:
+        if k not in {a["key"] for a in db.accounts(c)}:
             continue
         if v in (None, ""):
             c.execute("DELETE FROM balances WHERE month=? AND account=?", (month, k))

@@ -155,6 +155,21 @@ def averages(c, settings):
                 sections=sorted([dict(section=k[1], bucket=k[0], avg=round(v / cnt)) for k, v in sec_tot.items()], key=lambda x: -x["avg"]))
 
 
+def glance(c, n=12):
+    """Average income, spending (needs + wants), savings and what is left over, across the latest months that have data."""
+    months = months_with_data(c)[-n:]
+    figs = [month_figures(c, m) for m in months]
+    def avg(vals):
+        vals = [v for v in vals if v is not None]
+        return (round(sum(vals) / len(vals)) if vals else None), len(vals)
+    inc, inc_n = avg([f["income"] for f in figs])
+    spend, _ = avg([(f["needs"] or 0) + (f["wants"] or 0) for f in figs])
+    sav, _ = avg([f["savings"] or 0 for f in figs])
+    left, left_n = avg([f["unused"] for f in figs])
+    return dict(months=len(months), income_months=inc_n, income=inc, spending=spend if months else None,
+                savings=sav if months else None, left=left)
+
+
 def dashboard(c, settings, today=None):
     today = today or date.today()
     cards = []
@@ -168,10 +183,12 @@ def dashboard(c, settings, today=None):
                           account_last4=s["account_last4"], checks_ok=bool(s["checks_ok"])))
     debits = [dict(r) for r in c.execute("""SELECT d.*, i.name AS item FROM bank_debits d LEFT JOIN items i ON i.id=d.item_id
                                             WHERE d.active=1 ORDER BY COALESCE(d.day_of_month,99), d.name""")]
+    keys = {a["key"] for a in db.accounts(c)}
+    ck = cards_key(settings, keys)
     for d in debits:
-        key = _acct(d)
+        key = _acct(d, keys, ck)
         d["account_key"] = key
-        d["account"] = {"kirk_chequing": "Personal", "joint": "Joint"}.get(key, key)
+        d["account"] = key
     unpaid = sum(x["new_balance"] for x in cards if not x["paid"])
     e = averages(c, settings)
     accounts = [dict(key=k, name=n, amount=int(settings[k]) if str(settings.get(k, "")).isdigit() else None)
@@ -185,15 +202,15 @@ def dashboard(c, settings, today=None):
     if bal is not None and e["fund_target"]:
         fund.update(pct=round(bal / e["fund_target"] * 100, 1), gap=e["fund_target"] - bal,
                     months_covered=round(bal / e["monthly_base"], 1) if e["monthly_base"] else None)
-    joint_debits = sum(d["amount"] for d in debits if d["account"] == "Joint")
-    personal_debits = sum(d["amount"] for d in debits if d["account"] == "Personal")
+    joint_debits = sum(d["amount"] for d in debits if d["account_key"] == ck)
+    personal_debits = sum(d["amount"] for d in debits if d["account_key"] != ck)
     months = max(1, int(settings.get("fund_months") or 12))
     gap = fund.get("gap")
     moves = dict(joint=unpaid + joint_debits, joint_cards=unpaid, joint_debits=joint_debits, personal=personal_debits,
                  fund_gap=gap if gap is not None and gap > 0 else (0 if gap is not None else None), fund_months=months,
                  fund_monthly=-(-gap // months) if gap is not None and gap > 0 else (0 if gap is not None else None))
     return dict(moves=moves, cards=cards, cards_unpaid_total=unpaid, bank_debits=debits, bank_total=sum(d["amount"] for d in debits),
-                emergency=e, fund=fund)
+                emergency=e, fund=fund, glance=glance(c))
 
 
 def month_wheels(f):
@@ -215,11 +232,20 @@ def month_paid_state(c, month):
     return dict(total=total, done=done, complete=bool(total) and done == total)
 
 
-def _acct(d):
-    if d["account"] in db.ACCOUNT_KEYS:
+def cards_key(settings, keys):
+    k = settings.get("cards_account") or "joint"
+    return k if k in keys else (sorted(keys)[0] if keys else "joint")
+
+
+def _acct(d, keys=None, fallback="joint"):
+    """Which account a bank debit leaves from. Old values (Joint, Personal, Bank Account) are mapped; anything unknown or
+    hidden falls back to the account the cards are paid from."""
+    keys = set(keys) if keys is not None else set(db.ACCOUNT_KEYS)
+    if d["account"] in keys:
         return d["account"]
     personal = d["account"] == "Personal" or (d["account"] in (None, "", "Bank Account") and "solar" in d["name"].lower())
-    return "kirk_chequing" if personal else "joint"
+    legacy = "kirk_chequing" if personal else "joint"
+    return legacy if legacy in keys else fallback
 
 
 def month_overview(c, settings, month):
@@ -227,25 +253,28 @@ def month_overview(c, settings, month):
     cards = [dict(r) for r in c.execute("""SELECT s.id, k.name AS card, s.new_balance, s.due_date, s.paid, s.account_last4, s.period_end, s.pdf_file IS NOT NULL AS has_pdf
         FROM statements s JOIN cards k ON k.id=s.card_id WHERE s.month=? AND k.active=1 ORDER BY k.id""", (month,))]
     paid_debits = {r[0]: r[1] for r in c.execute("SELECT debit_id, paid_date FROM debit_paid WHERE month=?", (month,))}
+    accts = db.accounts(c)
+    keys = {a["key"] for a in accts}
+    ck = cards_key(settings, keys)
     debits = []
     for d in c.execute("""SELECT d.id, d.name, d.amount, d.day_of_month, d.account FROM bank_debits d WHERE d.active=1
                           ORDER BY COALESCE(d.day_of_month,99), d.name""").fetchall():
         d = dict(d)
-        d["account_key"] = _acct(d)
+        d["account_key"] = _acct(d, keys, ck)
         d["paid"] = d["id"] in paid_debits
         debits.append(d)
     bal = {r["account"]: r["amount"] for r in c.execute("SELECT account, amount FROM balances WHERE month=?", (month,))}
-    out_by = {k: 0 for k in db.ACCOUNT_KEYS}
-    out_by["joint"] += sum(x["new_balance"] for x in cards if not x["paid"] and x["new_balance"] > 0)
+    out_by = {k: 0 for k in keys}
+    out_by[ck] = out_by.get(ck, 0) + sum(x["new_balance"] for x in cards if not x["paid"] and x["new_balance"] > 0)
     for d in debits:
         if not d["paid"]:
             out_by[d["account_key"]] += d["amount"]
     accounts = []
-    for k in db.ACCOUNT_KEYS:
-        flt = int(settings.get("float_" + k) or 0)
+    for a in accts:
+        k, flt = a["key"], int(a["float"] or 0)
         b = bal.get(k)
         need = out_by[k] + flt
-        accounts.append(dict(key=k, name=settings.get("name_" + k) or k, balance=b, float=flt, outflow=out_by[k],
+        accounts.append(dict(key=k, name=a["name"], balance=b, float=flt, outflow=out_by[k],
                              move_in=max(0, need - b) if b is not None else None,
                              spare=max(0, b - need) if b is not None else None))
     known = [a for a in accounts if a["balance"] is not None]

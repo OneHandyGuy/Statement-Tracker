@@ -36,6 +36,8 @@ CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS incomes(month TEXT NOT NULL, name TEXT NOT NULL, amount INTEGER NOT NULL, PRIMARY KEY(month, name));
 CREATE TABLE IF NOT EXISTS debit_paid(month TEXT NOT NULL, debit_id INTEGER NOT NULL, paid_date TEXT, PRIMARY KEY(month, debit_id));
 CREATE TABLE IF NOT EXISTS balances(month TEXT NOT NULL, account TEXT NOT NULL, amount INTEGER NOT NULL, PRIMARY KEY(month, account));
+CREATE TABLE IF NOT EXISTS accounts(
+  key TEXT PRIMARY KEY, name TEXT NOT NULL, float INTEGER NOT NULL DEFAULT 0, active INTEGER NOT NULL DEFAULT 1, sort INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS month_summaries(
   month TEXT PRIMARY KEY, income INTEGER, needs INTEGER, wants INTEGER, savings INTEGER, unused INTEGER);
 """
@@ -104,7 +106,7 @@ CARDS = [("Scotia", "credit"), ("Simplii", "credit"), ("CIBC Costco", "credit"),
 DEFAULT_SETTINGS = {"avg_months": "12", "fund_multiple": "6", "avg_basis": "needs", "insurance_bump": "10", "exclude_one_offs": "0", "fund_balance": "", "fund_atb": "", "fund_scotia": "", "fund_ws": "", "fund_balance_date": "", "fund_months": "12", "theme": "forest", "mode": "auto", "nav": "left",
     "float_kirk_savings": "400000", "float_kirk_chequing": "100000", "float_joint": "100000", "float_steph_savings": "0",
     "name_kirk_savings": "My savings", "name_kirk_chequing": "Personal chequing", "name_joint": "Joint chequing", "name_steph_savings": "Steph's savings",
-    "etransfer_people": '["Angela", "Colleen", "Nick"]'}
+    "etransfer_people": '["Angela", "Colleen", "Nick"]', "cards_account": "joint", "pay_label_1": "Kirk's pay", "pay_label_2": "Steph's pay"}
 ACCOUNT_KEYS = ("kirk_savings", "kirk_chequing", "joint", "steph_savings")
 
 
@@ -157,8 +159,22 @@ def init(path=None):
                 row = c.execute("SELECT i.id FROM items i JOIN sections s ON s.id=i.section_id WHERE s.name=? AND i.name=?", (r[1], r[2])).fetchone()
                 c.execute("INSERT OR IGNORE INTO rules(pattern,item_id,amount) VALUES(?,?,?)",
                           (r[0].upper(), row[0], r[3] if len(r) > 3 else None))
+        fresh = c.execute("SELECT COUNT(*) FROM settings").fetchone()[0] == 0
         for k, v in DEFAULT_SETTINGS.items():
             c.execute("INSERT OR IGNORE INTO settings(key,value) VALUES(?,?)", (k, v))
+        if fresh:
+            c.execute("UPDATE settings SET value='Your pay' WHERE key='pay_label_1'")
+            c.execute("UPDATE settings SET value='Partner''s pay' WHERE key='pay_label_2'")
+        # Bank accounts live in their own table so each person can add, rename and hide them.
+        if c.execute("SELECT COUNT(*) FROM accounts").fetchone()[0] == 0:
+            st = {r["key"]: r["value"] for r in c.execute("SELECT key,value FROM settings")}
+            if fresh:     # a brand-new sheet starts simple
+                c.execute("INSERT INTO accounts(key,name,float,sort) VALUES('joint','Chequing',0,0)")
+                c.execute("INSERT INTO accounts(key,name,float,sort) VALUES('kirk_savings','Savings',0,1)")
+            else:
+                for i, k in enumerate(ACCOUNT_KEYS):
+                    c.execute("INSERT INTO accounts(key,name,float,sort) VALUES(?,?,?,?)",
+                              (k, st.get("name_" + k) or DEFAULT_SETTINGS["name_" + k], int(st.get("float_" + k) or 0), i))
         # Version 2: money from Angela, Colleen and Nick only adds to income. It no longer comes off Needs.
         if not c.execute("SELECT 1 FROM settings WHERE key='schema_v'").fetchone():
             c.execute("UPDATE items SET offsets='none' WHERE name IN ('Angela','Colleen') AND offsets='needs'")
@@ -169,6 +185,11 @@ def init(path=None):
         # The ATB credit card is called "ATB Mastercard" so it is never mixed up with the ATB bank accounts.
         c.execute("UPDATE OR IGNORE cards SET name='ATB Mastercard' WHERE name='ATB' AND kind='credit'")
         merchants.install(c)
+
+
+def accounts(c, active_only=True):
+    q = "SELECT key,name,float,active FROM accounts" + (" WHERE active=1" if active_only else "") + " ORDER BY sort, rowid"
+    return [dict(r) for r in c.execute(q)]
 
 
 def settings(c):

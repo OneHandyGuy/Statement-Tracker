@@ -25,6 +25,11 @@ def _c():
         c.executescript("""CREATE TABLE IF NOT EXISTS users(
             username TEXT PRIMARY KEY, display TEXT NOT NULL, pw_hash TEXT, must_change INTEGER DEFAULT 1,
             is_admin INTEGER DEFAULT 0, db_file TEXT NOT NULL, created_at TEXT DEFAULT CURRENT_TIMESTAMP)""")
+        cols = {r[1] for r in c.execute("PRAGMA table_info(users)")}
+        if "share_of" not in cols:      # a linked person sees another person's books (with or without the right to change them)
+            c.execute("ALTER TABLE users ADD COLUMN share_of TEXT")
+        if "can_edit" not in cols:
+            c.execute("ALTER TABLE users ADD COLUMN can_edit INTEGER DEFAULT 1")
         yield c
         c.commit()
     finally:
@@ -53,8 +58,17 @@ def clean_name(name):
     return name
 
 
+def owner(row):
+    """Whose books this person works in: their own, or the person they are linked to."""
+    if row.get("share_of"):
+        o = get(row["share_of"])
+        if o and not o.get("share_of"):
+            return o
+    return row
+
+
 def data_path(row):
-    return os.path.join(db.DATA_DIR, row["db_file"])
+    return os.path.join(db.DATA_DIR, owner(row)["db_file"])
 
 
 def ensure_defaults():
@@ -63,7 +77,7 @@ def ensure_defaults():
         if c.execute("SELECT COUNT(*) FROM users").fetchone()[0] == 0:
             c.execute("INSERT INTO users(username,display,pw_hash,must_change,is_admin,db_file) VALUES('kirk','Kirk',NULL,1,1,'budget.db')")
             c.execute("INSERT INTO users(username,display,pw_hash,must_change,is_admin,db_file) VALUES('angela','Angela',NULL,1,0,'users/angela.db')")
-        rows = [dict(r) for r in c.execute("SELECT * FROM users")]
+        rows = [dict(r) for r in c.execute("SELECT * FROM users WHERE share_of IS NULL")]
     for r in rows:
         db.init(os.path.join(db.DATA_DIR, r["db_file"]))
 
@@ -77,10 +91,30 @@ def get(username):
 def all_users():
     with _c() as c:
         return [dict(username=r["username"], display=r["display"], is_admin=bool(r["is_admin"]), has_password=r["pw_hash"] is not None,
-                     must_change=bool(r["must_change"])) for r in c.execute("SELECT * FROM users ORDER BY is_admin DESC, username")]
+                     must_change=bool(r["must_change"]), share_of=r["share_of"], can_edit=bool(r["can_edit"] if r["can_edit"] is not None else 1))
+                for r in c.execute("SELECT * FROM users ORDER BY is_admin DESC, username")]
 
 
-def add(display, password, admin=False):
+def _check_share(c, username, share_of, is_admin):
+    """A link must point at a real person who has their own books (no chains), and an administrator can't be linked."""
+    if not share_of:
+        return None
+    share_of = share_of.lower()
+    if share_of == username:
+        raise ValueError("A person can't be linked to themselves.")
+    o = c.execute("SELECT * FROM users WHERE username=?", (share_of,)).fetchone()
+    if not o:
+        raise ValueError("Pick someone who can sign in.")
+    if o["share_of"]:
+        raise ValueError(f"{o['display']} is linked to someone else. Link to the person who owns the books.")
+    if is_admin:
+        raise ValueError("An administrator keeps their own books. Make them a regular person first.")
+    if c.execute("SELECT 1 FROM users WHERE share_of=?", (username,)).fetchone():
+        raise ValueError("Someone is linked to this person's books. Unlink them first.")
+    return share_of
+
+
+def add(display, password, admin=False, share_of=None, can_edit=True):
     name = clean_name(display)
     if len(password) < 8:
         raise ValueError("The temporary password needs at least 8 characters.")
@@ -88,9 +122,22 @@ def add(display, password, admin=False):
     with _c() as c:
         if c.execute("SELECT 1 FROM users WHERE username=?", (key,)).fetchone():
             raise ValueError("That username is taken.")
-        c.execute("INSERT INTO users(username,display,pw_hash,must_change,is_admin,db_file) VALUES(?,?,?,?,?,?)",
-                  (key, name, hash_pw(password), 1, 1 if admin else 0, f"users/{key}.db"))
-    db.init(os.path.join(db.DATA_DIR, f"users/{key}.db"))
+        share_of = _check_share(c, key, share_of, admin)
+        c.execute("INSERT INTO users(username,display,pw_hash,must_change,is_admin,db_file,share_of,can_edit) VALUES(?,?,?,?,?,?,?,?)",
+                  (key, name, hash_pw(password), 1, 1 if admin else 0, f"users/{key}.db", share_of, 1 if can_edit else 0))
+    if not share_of:
+        db.init(os.path.join(db.DATA_DIR, f"users/{key}.db"))
+
+
+def set_share(username, share_of, can_edit=True):
+    with _c() as c:
+        u = c.execute("SELECT * FROM users WHERE username=?", (username,)).fetchone()
+        if not u:
+            raise ValueError("No such person.")
+        share_of = _check_share(c, username, share_of, bool(u["is_admin"]))
+        c.execute("UPDATE users SET share_of=?, can_edit=? WHERE username=?", (share_of, 1 if can_edit else 0, username))
+    if not share_of:
+        db.init(os.path.join(db.DATA_DIR, u["db_file"]))
 
 
 def set_password(username, password, must_change=0):
@@ -112,7 +159,11 @@ def remove(username):
             return
         if r["is_admin"] and c.execute("SELECT COUNT(*) FROM users WHERE is_admin=1").fetchone()[0] <= 1:
             raise ValueError("You can't remove the only administrator.")
+        if c.execute("SELECT 1 FROM users WHERE share_of=?", (username,)).fetchone():
+            raise ValueError("Someone is linked to this person's books. Unlink them first.")
         c.execute("DELETE FROM users WHERE username=?", (username,))
+    if r["share_of"]:
+        return                      # a linked person has no books of their own to move aside
     src = os.path.join(db.DATA_DIR, r["db_file"])
     if os.path.exists(src):
         dst_dir = os.path.join(db.DATA_DIR, "removed")

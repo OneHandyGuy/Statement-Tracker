@@ -267,8 +267,18 @@ def test_emergency_fund_balance_is_compared_with_the_target(client):
     assert (f["balance"], f["pct"], f["gap"], f["months_covered"]) == (30000, 50.0, 30000, 3.0) and f["balance_date"]
 
 
+def legacy_accounts():
+    """A sheet that started before accounts were editable has these four."""
+    from server import db
+    with db.tx() as c:
+        for i, (k, n, f) in enumerate([("kirk_savings", "My savings", 400000), ("kirk_chequing", "Personal chequing", 100000),
+                                       ("joint", "Joint chequing", 100000), ("steph_savings", "Steph's savings", 0)]):
+            c.execute("INSERT OR REPLACE INTO accounts(key,name,float,active,sort) VALUES(?,?,?,1,?)", (k, n, f, i))
+
+
 def test_move_this_month_splits_joint_and_personal(client):
     login(client)
+    legacy_accounts()
     client.post("/api/bank-debits", json={"name": "Mortgage", "amount": 130000, "account": "Joint"})
     client.post("/api/bank-debits", json={"name": "Solar Loan", "amount": 24762, "account": "Bank Account"})
     s = parse_sample(client, "scotia_sample.txt")
@@ -386,6 +396,7 @@ def test_two_users_have_separate_data_and_first_login_flow(client):
 
 def test_balances_moves_paid_and_cards(client):
     login(client)
+    legacy_accounts()
     assert client.put("/api/months/2026-11/balances", json={"joint": 50000, "kirk_chequing": 500000}).status_code == 200
     did = client.post("/api/bank-debits", json={"name": "Solar Loan", "amount": 30000, "account": "Personal"}).json()["id"]
     o = client.get("/api/months/2026-11/overview").json()
@@ -403,6 +414,7 @@ def test_balances_moves_paid_and_cards(client):
 
 def test_bank_debit_paid_from_any_of_four_accounts(client):
     login(client)
+    legacy_accounts()
     did = client.post("/api/bank-debits", json={"name": "HELOC", "amount": 50000, "account": "kirk_savings"}).json()["id"]
     assert client.post("/api/bank-debits", json={"name": "X", "amount": 1, "account": "nope"}).status_code == 400
     o = client.get("/api/months/2026-11/overview").json()
@@ -414,6 +426,7 @@ def test_bank_debit_paid_from_any_of_four_accounts(client):
 
 def test_change_paid_from_on_the_month_list(client):
     login(client)
+    legacy_accounts()
     did = client.post("/api/bank-debits", json={"name": "Mortgage", "amount": 130000, "account": "Joint"}).json()["id"]
     assert client.patch(f"/api/bank-debits/{did}/account", json={"account": "kirk_savings"}).status_code == 200
     d = [x for x in client.get("/api/months/2026-11/overview").json()["debits"] if x["id"] == did][0]
@@ -475,3 +488,107 @@ def test_atb_card_is_named_atb_mastercard(client):
     r = client.get("/api/lookups")
     names = [k["name"] for k in r.json()["cards"]]
     assert "ATB Mastercard" in names and "ATB" not in names
+
+
+def test_accounts_can_be_added_renamed_and_hidden(client):
+    login(client)
+    legacy_accounts()
+    key = client.post("/api/accounts", json={"name": "Rainy day", "float": 25000}).json()["key"]
+    assert client.post("/api/accounts", json={"name": "rainy DAY"}).status_code == 400          # same name twice
+    assert client.patch(f"/api/accounts/{key}", json={"name": "Rainy day fund", "float": 30000}).status_code == 200
+    assert client.put("/api/months/2026-11/balances", json={key: 100000}).status_code == 200
+    did = client.post("/api/bank-debits", json={"name": "Loan", "amount": 20000, "account": key}).json()["id"]
+    acc = {a["key"]: a for a in client.get("/api/months/2026-11/overview").json()["accounts"]}
+    assert acc[key]["name"] == "Rainy day fund" and acc[key]["float"] == 30000 and acc[key]["outflow"] == 20000
+    assert acc[key]["move_in"] == 0
+    # hiding keeps history, and moves its bank debits to the account the cards come out of
+    assert client.delete(f"/api/accounts/{key}").json()["moved_to"] == "joint"
+    assert key not in [a["key"] for a in client.get("/api/accounts").json()]
+    assert [d for d in client.get("/api/bank-debits").json() if d["id"] == did][0]["account"] == "joint"
+    from server import db
+    with db.tx() as c:
+        assert c.execute("SELECT amount FROM balances WHERE account=?", (key,)).fetchone()[0] == 100000
+    # the cards' account can't be left without a home, and the last account can't be removed
+    assert client.delete("/api/accounts/joint").json()["moved_to"] != "joint"
+    for a in client.get("/api/accounts").json()[1:]:
+        client.delete(f"/api/accounts/{a['key']}")
+    assert client.delete(f"/api/accounts/{client.get('/api/accounts').json()[0]['key']}").status_code == 400
+
+
+def test_etransfer_people_list_add_rename_remove(client):
+    login(client)
+    assert client.post("/api/etransfer-people", json={"name": "Dad"}).status_code == 200
+    assert client.post("/api/etransfer-people", json={"name": "dad"}).status_code == 400
+    client.put("/api/months/2026-11/income", json={"ET:Dad": 7000})
+    assert client.request("PATCH", "/api/etransfer-people", json={"name": "Dad", "new_name": "Father"}).json()["people"][-1] == "Father"
+    assert client.get("/api/months/2026-11").json()["incomes"]["ET:Father"] == 7000
+    people = client.request("DELETE", "/api/etransfer-people", json={"name": "Father"}).json()["people"]
+    assert "Father" not in people
+    assert client.get("/api/months/2026-11/overview").json()["figures"]["income"] == 7000   # amounts already entered stay
+
+
+def test_linked_login_sees_the_owners_books_and_can_be_view_only(client):
+    login(client)
+    assert client.post("/api/users", json={"username": "Dave", "password": "temp-pass-1", "share_with": "Angela", "can_edit": False}).status_code == 200
+    assert client.post("/api/users", json={"username": "Eve", "password": "temp-pass-2", "share_with": "Dave"}).status_code == 400   # no chains
+    client.post("/api/logout")
+    client.post("/api/login", json={"username": "Angela", "password": "pw"}); client.post("/api/password", json={"password": "angela-secret-1"})
+    client.put("/api/months/2026-11/income", json={"Kirk": 123400})
+    client.post("/api/logout")
+    client.post("/api/login", json={"username": "Dave", "password": "temp-pass-1"}); client.post("/api/password", json={"password": "dave-secret-12"})
+    me = client.get("/api/me").json()
+    assert me["books"] == "Angela" and me["can_edit"] is False
+    assert client.get("/api/months/2026-11/overview").json()["figures"]["income"] == 123400    # Angela's numbers
+    assert client.put("/api/months/2026-11/income", json={"Kirk": 1}).status_code == 403        # view only
+    assert client.get("/api/users").status_code == 403
+    client.post("/api/logout")
+    login(client, password="kirk-long-password")                                                # Kirk still sees only his own
+    assert not client.get("/api/months/2026-11/overview").json()["figures"]["income"]
+    assert client.put("/api/users/Dave/share", json={"share_with": "Angela", "can_edit": True}).status_code == 200
+    assert client.request("DELETE", "/api/users/Angela").status_code == 400                     # someone is linked to her
+    client.post("/api/logout")
+    client.post("/api/login", json={"username": "Dave", "password": "dave-secret-12"})
+    assert client.put("/api/months/2026-11/income", json={"Kirk": 555500}).status_code == 200   # can change now
+    assert client.get("/api/months/2026-11/overview").json()["figures"]["income"] == 555500
+
+
+def test_glance_averages(client):
+    login(client)
+    assert client.get("/api/dashboard").json()["glance"]["income"] is None
+    s = parse_sample(client, "scotia_sample.txt")
+    client.post("/api/import/commit", json={"statement": s})
+    m = s["period_end"][:7]
+    client.put(f"/api/months/{m}/income", json={"Kirk": 500000})
+    g = client.get("/api/dashboard").json()["glance"]
+    f = client.get(f"/api/months/{m}/overview").json()["figures"]
+    assert g["months"] == 1 and g["income"] == 500000 and g["spending"] == f["needs"] + f["wants"]
+    assert g["left"] == f["unused"] and g["savings"] == f["savings"]
+
+
+def test_edit_and_delete_everywhere(client):
+    login(client)
+    lk = client.get("/api/lookups").json()
+    sec = lk["sections"][0]["id"]
+    client.post("/api/sections", json={"name": "Hobbies", "bucket": "wants"})
+    hid = [s for s in client.get("/api/lookups").json()["sections"] if s["name"] == "Hobbies"][0]["id"]
+    assert client.patch(f"/api/sections/{hid}", json={"name": "Fun", "bucket": "wants"}).status_code == 200
+    iid = client.post("/api/items", json={"section_id": hid, "name": "Kites"}).json()["id"]
+    assert client.delete(f"/api/sections/{hid}").status_code == 400            # still has a category
+    assert client.patch(f"/api/items/{iid}", json={"section_id": hid, "name": "Kite flying"}).status_code == 200
+    tid = None
+    assert client.post("/api/transactions", json={"month": "2026-11", "item_id": iid, "amount": 1500, "description": "Kite"}).status_code == 200
+    tid = [t for t in client.get("/api/transactions?month=2026-11").json() if t["source"] == "manual"][0]["id"]
+    assert client.patch(f"/api/transactions/{tid}", json={"amount": 2500, "description": "Big kite"}).status_code == 200
+    t = [t for t in client.get("/api/transactions?month=2026-11").json() if t["id"] == tid][0]
+    assert (t["amount"], t["description"]) == (2500, "Big kite")
+    assert client.delete(f"/api/items/{iid}").status_code == 400                # has a charge
+    client.delete(f"/api/transactions/{tid}")
+    assert client.delete(f"/api/items/{iid}").status_code == 200 and client.delete(f"/api/sections/{hid}").status_code == 200
+    client.post("/api/rules", json={"pattern": "KITE SHOP", "item_id": lk["items"][0]["id"]})
+    rid = [r for r in client.get("/api/rules").json() if r["pattern"] == "KITE SHOP"][0]["id"]
+    assert client.put(f"/api/rules/{rid}", json={"pattern": "kite store", "item_id": lk["items"][1]["id"]}).status_code == 200
+    r = [r for r in client.get("/api/rules").json() if r["id"] == rid][0]
+    assert r["pattern"] == "KITE STORE" and r["item_id"] == lk["items"][1]["id"]
+    cid = client.post("/api/cards", json={"name": "Tangerine"}).json()["id"]
+    assert client.patch(f"/api/cards/{cid}", json={"name": "Tangerine Mastercard"}).status_code == 200
+    assert "Tangerine Mastercard" in [k["name"] for k in client.get("/api/lookups").json()["cards"]]

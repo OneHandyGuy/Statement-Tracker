@@ -7,9 +7,10 @@ const dollars = c => (c / 100).toFixed(2);
 const mlabel = m => { const [y, mo] = m.split('-').map(Number); return new Date(y, mo - 1, 1).toLocaleString('en-CA', {month: 'long', year: 'numeric'}); };
 const mshort = m => { const [y, mo] = m.split('-').map(Number); return new Date(y, mo - 1, 1).toLocaleString('en-CA', {month: 'short'}); };
 const dlabel = d => { if (!d) return ''; const [y, m, dd] = d.split('-').map(Number); return new Date(y, m - 1, dd).toLocaleDateString('en-CA', {month: 'short', day: 'numeric', year: 'numeric'}); };
-const ACCTS = () => [['kirk_savings', ST.name_kirk_savings], ['kirk_chequing', ST.name_kirk_chequing], ['joint', ST.name_joint], ['steph_savings', ST.name_steph_savings]];
-const debitKey = d => ['kirk_savings', 'kirk_chequing', 'joint', 'steph_savings'].includes(d.account) ? d.account : (d.account === 'Personal' || (!d.account || d.account === 'Bank Account') && /solar/i.test(d.name) ? 'kirk_chequing' : 'joint');
+const ACCTS = () => (L && L.accounts ? L.accounts : []).map(a => [a.key, a.name]);
+const debitKey = d => { const ks = ACCTS().map(a => a[0]); return ks.includes(d.account) ? d.account : (ST.cards_account && ks.includes(ST.cards_account) ? ST.cards_account : (ks[0] || '')); };
 const acctSelect = (sel, attrs) => `<select data-f="acct" ${attrs || ''}>${ACCTS().map(([k, n]) => `<option value="${k}"${k === sel ? ' selected' : ''}>${esc(n)}</option>`).join('')}</select>`;
+const payLabel = n => (n === 1 ? ST.pay_label_1 : ST.pay_label_2) || (n === 1 ? 'Your pay' : "Partner's pay");
 const etPeople = () => { try { return JSON.parse(ST.etransfer_people || '[]'); } catch (e) { return []; } };
 const SPEND = ['purchase', 'refund', 'fee', 'interest'];
 let L = null;           // lookups: sections, items, cards
@@ -151,7 +152,7 @@ async function start() {
   if (me.must_change) return showSetPw();
   ME = me;
   $('#login').hidden = true; $('#setpw').hidden = true; $('#shell').hidden = false;
-  $('#uname').textContent = me.user; $('#userbox').hidden = false;
+  $('#uname').textContent = me.user + (me.books ? ` · ${me.books}'s books${me.can_edit ? '' : ', view only'}` : ''); $('#userbox').hidden = false;
   await loadLookups();
   try { ST = await api('/api/settings'); applyTheme(ST.theme, ST.mode); applyNav(ST.nav); } catch (e) {}
   route();
@@ -168,7 +169,7 @@ async function route() {
   const main = $('#main');
   try {
     if (tab === 'import') viewImport();
-    else if (tab === 'months') await viewMonths(arg);
+    else if (tab === 'months') { location.replace('#home' + (arg ? '/' + arg : '')); return; }
     else if (tab === 'setup') await viewSetup();
     else if (tab === 'account') viewAccount();
     else await viewHome(arg);
@@ -246,11 +247,17 @@ async function runSearch(q) {
 }
 document.addEventListener('input', e => { if (e.target.id === 'q') { clearTimeout(runSearch.h); runSearch.h = setTimeout(() => runSearch(e.target.value), 220); } });
 function fundBar(d) {
-  const e = d.emergency, f = d.fund;
-  if (!e.months.length) return '';
-  const pct = f.balance !== null && e.fund_target ? Math.max(0, Math.min(100, f.balance / e.fund_target * 100)) : null;
+  const e = d.emergency, f = d.fund, g = d.glance || {};
+  const hasFund = e.months.length > 0;
+  const pct = hasFund && f.balance !== null && e.fund_target ? Math.max(0, Math.min(100, f.balance / e.fund_target * 100)) : null;
   const txt = pct === null ? 'Enter your balances' : `${Math.round(pct)}% of target${f.gap > 0 ? ' · ' + money(f.gap) + ' to go' : ' · reached'}`;
-  return `<div class="fundpin"><button type="button" class="fundbar" data-act="fund-toggle" aria-expanded="false"><span class="fl">Emergency fund</span><span class="fb"><i style="width:${(pct || 0).toFixed(1)}%"></i></span><span class="ft num">${txt}</span><span class="car" aria-hidden="true">▾</span></button></div><div class="fundfull" id="fundfull" hidden>${fundFull(d)}</div>`;
+  if (!hasFund && !g.months) return '';
+  const av = (lab, v, neg) => `<div><span class="gl">${lab}</span><span class="gv num ${neg && v !== null && v < 0 ? 'err' : ''}">${v === null || v === undefined ? '–' : money(v)}</span></div>`;
+  const span = g.months ? `Averages over the last ${g.months} month${g.months === 1 ? '' : 's'}` : '';
+  return `<div class="glance"><h2>Your money at a glance</h2>
+    ${hasFund ? `<button type="button" class="gfund" data-act="fund-toggle" aria-expanded="false"><span class="gl">Emergency fund</span><span class="fb"><i style="width:${(pct || 0).toFixed(1)}%"></i></span><span class="gt num">${txt} <span class="car" aria-hidden="true">▾</span></span></button>` : '<div></div>'}
+    <div><div class="gavg">${av('Income', g.income)}${av('Spending', g.spending)}${av('Savings', g.savings)}${av('Left over', g.left, true)}</div><p class="small muted" style="margin:8px 0 0">${span}</p></div></div>
+    ${hasFund ? `<div class="fundfull" id="fundfull" hidden>${fundFull(d)}</div>` : ''}`;
 }
 function fundFull(d) {
   const e = d.emergency, f = d.fund, mv = d.moves, n = mv.fund_months;
@@ -345,16 +352,18 @@ async function openMonth(m, d, instant) {
   try { box.innerHTML = await monthBody(m, d || HOMEDATA); } catch (e) { box.innerHTML = `<div class="note bad">${esc(e.message)}</div>`; }
   if (instant) box.hidden = false; else slide(box, true);
 }
-let HOMEDATA = null;
+let HOMEDATA = null, SHOWALL = false;
 async function viewHome(arg) {
   const fundWasOpen = !!($('#fundfull') && !$('#fundfull').hidden);
   const [d, msAll] = await Promise.all([api('/api/dashboard'), api('/api/months')]);
   HOMEDATA = d;
   ST = await api('/api/settings');
   const e = d.emergency;
-  const ms = msAll.slice(-12).reverse();                       // the latest twelve months, newest first
+  const all = msAll.slice().reverse();                          // newest first
+  if (arg && arg !== 'none' && all.findIndex(x => x.month === arg) >= 12) SHOWALL = true;
+  const ms = SHOWALL ? all : all.slice(0, 12);
   const cur = arg === 'none' ? null : (arg && ms.some(x => x.month === arg) ? arg : (ms.length ? ms[0].month : null));
-  const list = ms.length ? `<div class="mlist">${ms.map(x => `<div class="mitem"><button type="button" class="mrow" id="mr-${x.month}" data-act="month-toggle" data-month="${x.month}" aria-expanded="false">${miniDonut(x.wheels, x.paid.complete)}<span class="mn">${esc(mlabel(x.month))}</span><span class="ms">${x.paid.complete ? '<span class="pill ok">✓ All paid</span>' : (x.paid.total ? `<span class="pill">${x.paid.done}/${x.paid.total} paid</span>` : '')}</span><span aria-hidden="true" class="car">▾</span></button><div class="mbody" id="mb-${x.month}" hidden></div></div>`).join('')}</div>`
+  const list = ms.length ? `<div class="mlist">${ms.map(x => `<div class="mitem"><button type="button" class="mrow" id="mr-${x.month}" data-act="month-toggle" data-month="${x.month}" aria-expanded="false">${miniDonut(x.wheels, x.paid.complete)}<span class="mn">${esc(mlabel(x.month))}</span><span class="ms">${x.paid.complete ? '<span class="pill ok">✓ All paid</span>' : (x.paid.total ? `<span class="pill">${x.paid.done}/${x.paid.total} paid</span>` : '')}</span><span aria-hidden="true" class="car">▾</span></button><div class="mbody" id="mb-${x.month}" hidden></div></div>`).join('')}</div>${all.length > 12 ? `<button type="button" class="btn older" data-act="older">${SHOWALL ? 'Show only the latest 12 months' : `Show older months (${all.length - 12} more)`}</button>` : ''}`
     : `<h1>Home</h1><div class="card">Nothing here yet. Import a statement under Import statements, or load your spreadsheet history in Setup.</div>`;
   const um = e.months.filter(m => m.unused !== null).slice(-12);
   const unusedCard = um.length ? `<div class="card"><div class="row between"><h2>Unused each month</h2><span class="${e.unused_avg < 0 ? 'err' : 'ok-t'} num t">${money(e.unused_avg)} on average</span></div>
@@ -369,7 +378,7 @@ async function viewHome(arg) {
     history.replaceState(null, '', '#home/' + cur);
     if (!arg) window.scrollTo(0, 0);
   }
-  if (fundWasOpen && $('#fundfull')) { $('#fundfull').hidden = false; const fb = $('.fundbar'); fb.classList.add('on'); fb.setAttribute('aria-expanded', 'true'); }
+  if (fundWasOpen && $('#fundfull')) { $('#fundfull').hidden = false; const fb = $('.gfund'); fb.classList.add('on'); fb.setAttribute('aria-expanded', 'true'); }
 }
 document.addEventListener('input', e => {
   const t = e.target; if (!t.dataset.bal) return;
@@ -383,7 +392,7 @@ document.addEventListener('input', e => {
 // ---------------------------------------------------------------- import statements
 async function viewImport() {
   await loadLookups();
-  const cardRows = L.cards.filter(k => k.kind === 'credit').map(k => `<div class="line"><span>${esc(k.name)}</span><button class="btn sm danger" data-act="card-del" data-id="${k.id}" data-name="${esc(k.name)}">Remove</button></div>`).join('');
+  const cardRows = L.cards.filter(k => k.kind === 'credit').map(k => `<div class="line"><input value="${esc(k.name)}" maxlength="40" aria-label="Card name" style="flex:1;min-width:0"><span class="row"><button class="btn sm" data-act="card-rename" data-id="${k.id}">Save name</button><button class="btn sm danger" data-act="card-del" data-id="${k.id}" data-name="${esc(k.name)}">Remove</button></span></div>`).join('');
   $('#main').innerHTML = `<h1>Import statements</h1><p class="muted">Drop your credit card statement PDFs. You'll review every line before anything is saved.</p>
    <div class="drop" id="drop"><p><strong>Drop PDF statements here</strong></p><p class="muted small">or</p>
    <label class="btn primary" style="display:inline-block;cursor:pointer;color:var(--brand-ink)">Choose files<input id="files" type="file" accept="application/pdf" multiple hidden></label>
@@ -414,7 +423,7 @@ async function upload(files) {
 }
 function stmtView(s, i) {
   if (s.error) return `<div class="card"><h2>${esc(s.filename)}</h2><div class="note bad">${esc(s.error)}</div></div>`;
-  if (s.saved) return `<div class="card"><h2>${esc(s.issuer)} ${esc(mlabel(s.month))}</h2><div class="note good">Saved. ${s.saved.replaced_spreadsheet_rows ? s.saved.replaced_spreadsheet_rows + ' hand-typed spreadsheet rows for this card and month were replaced. ' : ''}${s.saved.new_rules ? s.saved.new_rules + ' new vendor rule' + (s.saved.new_rules === 1 ? '' : 's') + ' remembered. ' : ''}<a href="#months/${esc(s.month)}">See ${esc(mlabel(s.month))}</a></div></div>`;
+  if (s.saved) return `<div class="card"><h2>${esc(s.issuer)} ${esc(mlabel(s.month))}</h2><div class="note good">Saved. ${s.saved.replaced_spreadsheet_rows ? s.saved.replaced_spreadsheet_rows + ' hand-typed spreadsheet rows for this card and month were replaced. ' : ''}${s.saved.new_rules ? s.saved.new_rules + ' new vendor rule' + (s.saved.new_rules === 1 ? '' : 's') + ' remembered. ' : ''}<a href="#home/${esc(s.month)}">See ${esc(mlabel(s.month))}</a></div></div>`;
   const need = s.transactions.filter(t => SPEND.includes(t.kind) && !t.item_id).length;
   const bad = s.checks.filter(c => !c.ok).length;
   const rows = s.transactions.map((t, j) => {
@@ -444,20 +453,7 @@ function renderImp() {
   box.innerHTML = (open ? `<label class="row" style="margin-bottom:10px"><input type="checkbox" data-act="remember" ${REMEMBER ? 'checked' : ''}> <span>Remember the vendors I categorize so next month fills in on its own</span></label>` : '') + IMP.map(stmtView).join('');
 }
 
-// ---------------------------------------------------------------- months
-async function viewMonths(m) {
-  if (!m) {
-    const ms = await api('/api/months');
-    $('#main').innerHTML = `<h1>Months</h1><p class="muted">Every month you've imported, newest first.</p>` + (ms.length ? ms.reverse().map(x => `<a class="card" style="display:block;text-decoration:none;color:inherit" href="#months/${x.month}">
-      <div class="row between"><h2 style="margin:0">${esc(mlabel(x.month))}</h2><span class="muted">›</span></div>
-      <div class="row small" style="gap:18px"><span>Needs <strong class="num">${money(x.needs)}</strong></span><span>Wants <strong class="num">${money(x.wants)}</strong></span><span>Savings <strong class="num">${money(x.savings)}</strong></span>${x.unused !== null ? `<span>Unused <strong class="num ${x.unused < 0 ? 'err' : ''}">${money(x.unused)}</strong></span>` : ''}</div>
-      ${x.flags.map(f => `<span class="pill warn">${esc(f)}</span> `).join('')}</a>`).join('') : `<div class="card">Nothing here yet. Import a statement or your spreadsheet history.</div>`);
-    return;
-  }
-  const d = await api('/api/months/' + encodeURIComponent(m));
-  const dash = await api('/api/dashboard');
-  $('#main').innerHTML = `<p><a href="#months">‹ All months</a></p><h1>${esc(mlabel(m))}</h1>` + await monthBody(m, dash);
-}
+// ---------------------------------------------------------------- month detail
 async function monthDetail(m, d) {
   d = d || await api('/api/months/' + encodeURIComponent(m));
   const pct = v => d.figures.income ? ` <span class="small muted">${(v / d.figures.income * 100).toFixed(1)}%</span>` : '';
@@ -478,13 +474,13 @@ async function monthDetail(m, d) {
     <button class="btn sm danger" data-act="delstmt" data-id="${s.id}">Delete</button></div>`).join('');
   return `${d.flags.map(f => `<div class="note">${esc(f)}.${f.startsWith('No bank debits') ? ` <button class="btn sm" data-act="postdebits" data-month="${esc(m)}">Record this month's bank debits</button>` : ''}</div>`).join('')}
    <div class="grid2" style="margin-bottom:16px"><!--INC--><div class="card"><h2>Income and unused</h2>
-     <div class="row">${[['Kirk', "Kirk's pay"], ['Steph', "Steph's pay"], ['Dividends', 'Dividends'], ['Other', 'Other income']].map(([k, lab]) => `<div class="field"><label for="in-${k}">${lab}</label><span class="mi"><i>$</i><input id="in-${k}" data-inc="${k}" inputmode="decimal" value="${d.incomes[k] !== undefined ? dollars(d.incomes[k]) : ''}" size="9"></span></div>`).join('')}</div>
+     <div class="row incrow">${[['Kirk', payLabel(1)], ['Steph', payLabel(2)], ['Dividends', 'Dividends'], ['Other', 'Other income']].map(([k, lab]) => `<div class="field"><label for="in-${k}">${lab}</label><span class="mi"><i>$</i><input id="in-${k}" data-inc="${k}" inputmode="decimal" value="${d.incomes[k] !== undefined ? dollars(d.incomes[k]) : ''}" size="9"></span></div>`).join('')}</div>
      <h3 style="margin:12px 0 4px">E-transfers</h3><p class="small muted" style="margin:0 0 6px">Money sent to you. Counts as income only.</p>
-     <div class="row">${etPeople().map(p => `<div class="field"><label for="in-ET-${esc(p)}">${esc(p)}</label><span class="mi"><i>$</i><input id="in-ET-${esc(p)}" data-inc="ET:${esc(p)}" inputmode="decimal" value="${d.incomes['ET:' + p] !== undefined ? dollars(d.incomes['ET:' + p]) : ''}" size="9"></span></div>`).join('')}
+     <div class="row incrow">${etPeople().map(p => `<div class="field"><label for="in-ET-${esc(p)}">${esc(p)}</label><span class="mi"><i>$</i><input id="in-ET-${esc(p)}" data-inc="ET:${esc(p)}" inputmode="decimal" value="${d.incomes['ET:' + p] !== undefined ? dollars(d.incomes['ET:' + p]) : ''}" size="9"></span></div>`).join('')}
      <button class="btn sm primary" data-act="income-save" data-month="${esc(m)}" style="align-self:flex-end">Save income</button></div>
      ${(() => { const I = d.incomes, ent = Object.values(I).reduce((a, v) => a + v, 0), tot = d.figures.income, mb = tot === null ? null : tot - ent;
        const ln = (l, v) => `<div class="line"><span>${l}</span><strong class="num">${money(v)}</strong></div>`;
-       return `<div style="margin:6px 0 2px">${[['Kirk', "Kirk's pay"], ['Steph', "Steph's pay"], ['Dividends', 'Dividends'], ['Other', 'Other income']].filter(([k]) => I[k] !== undefined).map(([k, l]) => ln(l, I[k])).join('')}${etPeople().filter(p => I['ET:' + p] !== undefined).length ? ln('E-transfers', etPeople().reduce((a, p) => a + (I['ET:' + p] || 0), 0)) : ''}${mb !== null && Math.abs(mb) > 0 && !d.figures.legacy ? ln('Money back', mb) : ''}</div>`; })()}
+       return `<div style="margin:6px 0 2px">${[['Kirk', payLabel(1)], ['Steph', payLabel(2)], ['Dividends', 'Dividends'], ['Other', 'Other income']].filter(([k]) => I[k] !== undefined).map(([k, l]) => ln(l, I[k])).join('')}${etPeople().filter(p => I['ET:' + p] !== undefined).length ? ln('E-transfers', etPeople().reduce((a, p) => a + (I['ET:' + p] || 0), 0)) : ''}${mb !== null && Math.abs(mb) > 0 && !d.figures.legacy ? ln('Money back', mb) : ''}</div>`; })()}
      <div class="line"><span><strong>Total income</strong></span><span><strong class="num">${d.figures.income === null ? 'Enter pay above' : money(d.figures.income)}</strong> ${d.figures.income ? '<span class="small muted num" style="min-width:3.2em;display:inline-block;text-align:right">100%</span>' : ''}</span></div>
      ${(() => { const F = d.figures, inc = F.income, pc = v => inc ? `<span class="small muted num" style="min-width:3.2em;display:inline-block;text-align:right">${(v / inc * 100).toFixed(1)}%</span>` : '';
        const row = (lab, v, cls) => `<div class="line"><span>${lab}</span><span><strong class="num ${cls || ''}">${v === null || v === undefined ? '' : money(v)}</strong> ${v === null || v === undefined ? '' : pc(v)}</span></div>`;
@@ -509,8 +505,17 @@ function viewAccount() {
    <div class="field"><label for="pwn">New password (8 or more characters)</label><input id="pwn" name="password" type="password" minlength="8" autocomplete="new-password" required></div>
    <div class="row"><button class="btn primary">Change password</button></div></form></div>`;
 }
+let SETUPTAB = 'display';
+function setupTab(tab) {
+  SETUPTAB = tab;
+  const keep = MTAB; MTAB = null;
+  switchTab($('#main'), tab);
+  MTAB = keep;
+  window.scrollTo({top: 0});
+}
 async function viewSetup() {
   const [st, debits, rules] = await Promise.all([api('/api/settings'), api('/api/bank-debits'), api('/api/rules')]);
+  ST = st;
   await loadLookups();
   const fld = (lab, inner, cls) => `<div class="field ${cls || ''}"><label>${lab}</label>${inner}</div>`;
   const debRows = debits.map(d => `<div class="drow" data-debit="${d.id}">
@@ -525,32 +530,59 @@ async function viewSetup() {
     ${fld('Name', '<input data-f="name" placeholder="Name" aria-label="New name">', 'f-name')}
     ${fld('Amount', '<span class="mi"><i>$</i><input data-f="amount" inputmode="decimal" placeholder="0.00" size="8" aria-label="New amount"></span>')}
     ${fld('Day', '<input data-f="day" inputmode="numeric" aria-label="New day" style="width:4.5em">')}
-    ${fld('Paid from', acctSelect('joint', 'aria-label="New paid from"'))}
+    ${fld('Paid from', acctSelect(ST.cards_account, 'aria-label="New paid from"'))}
     ${fld('Category', `<select data-f="item" aria-label="New category">${itemOptions(null, true)}</select>`)}
     <div class="row" style="align-self:flex-end"><button class="btn sm primary" data-act="debit-add">Add</button></div></div>`;
-  const catRows = L.sections.map(s => `<details class="card" style="margin:8px 0"><summary>${esc(s.name)} <span class="pill">${esc(s.bucket)}</span></summary>
-     <p class="small muted">${L.items.filter(i => i.section_id === s.id).map(i => esc(i.name)).join(', ') || 'No categories yet'}</p>
-     <form class="row" data-act="item-add" data-section="${s.id}"><input name="name" placeholder="New category name" required aria-label="New category in ${esc(s.name)}"><button class="btn sm primary">Add category</button></form></details>`).join('');
-  const ruleRows = rules.map(r => `<tr data-rule="${r.id}"><td class="small">${esc(r.pattern)}${r.amount ? ' <span class="pill">' + money(r.amount) + '</span>' : ''}</td><td>${esc(r.section)} › ${esc(r.item)}</td><td><button class="btn sm danger" data-act="rule-del">Remove</button></td></tr>`).join('');
 
-  const people = etPeople().join(', ');
-  const acctNames = [['kirk_savings', 'name_kirk_savings', 'float_kirk_savings'], ['kirk_chequing', 'name_kirk_chequing', 'float_kirk_chequing'], ['joint', 'name_joint', 'float_joint'], ['steph_savings', 'name_steph_savings', 'float_steph_savings']];
+  const bucketOpts = cur => ['needs', 'wants', 'savings'].concat(['needs', 'wants', 'savings'].includes(cur) ? [] : [cur]).map(b => `<option value="${b}" ${b === cur ? 'selected' : ''}>${b[0].toUpperCase() + b.slice(1)}</option>`).join('');
+  const catRows = L.sections.map(s => `<details class="card" style="margin:8px 0" data-section="${s.id}"><summary>${esc(s.name)} <span class="pill">${esc(s.bucket)}</span></summary>
+     <div class="rowline"><div class="field"><label>Section name</label><input data-f="sname" value="${esc(s.name)}" maxlength="40"></div>
+       <div class="field sm"><label>Type</label><select data-f="sbucket">${bucketOpts(s.bucket)}</select></div>
+       <div class="row"><button class="btn sm" data-act="section-save" data-id="${s.id}">Save</button><button class="btn sm danger" data-act="section-del" data-id="${s.id}" data-name="${esc(s.name)}">Remove section</button></div></div>
+     ${L.items.filter(i => i.section_id === s.id).map(i => `<div class="rowline" data-item="${i.id}"><div class="field"><label>Category</label><input data-f="iname" value="${esc(i.name)}" maxlength="60"></div><div class="row"><button class="btn sm" data-act="item-save" data-id="${i.id}" data-section="${s.id}" data-off="${esc(i.offsets)}" data-inc="${i.income}">Save</button><button class="btn sm danger" data-act="item-del" data-id="${i.id}" data-name="${esc(i.name)}">Remove</button></div></div>`).join('') || '<p class="small muted">No categories yet.</p>'}
+     <form class="row" data-act="item-add" data-section="${s.id}" style="margin-top:10px"><input name="name" placeholder="New category name" required aria-label="New category in ${esc(s.name)}"><button class="btn sm primary">Add category</button></form></details>`).join('');
+  const ruleRows = rules.map(r => `<div class="rowline" data-rule="${r.id}"><div class="field"><label>Vendor text</label><input data-f="pat" value="${esc(r.pattern)}"></div><div class="field"><label>Category</label><select data-f="ritem">${itemOptions(r.item_id, true)}</select></div><div class="row"><button class="btn sm" data-act="rule-save" data-amt="${r.amount ?? ''}">Save</button><button class="btn sm danger" data-act="rule-del">Remove</button></div></div>`).join('');
+
+  const people = etPeople();
   let userCard = '';
   if (ME && ME.admin) {
     const us = await api('/api/users');
-    userCard = `<div class="card"><h2>People who can sign in</h2><p class="muted small">Each person has their own separate sheet. A new person gets a temporary password from you and chooses their own the first time they sign in. Don't send passwords by text or email; tell them in person.</p>
-    <div class="divider">${us.map(u => `<div class="line"><div class="l"><div class="t">${esc(u.display)}${u.is_admin ? ' <span class="pill">administrator</span>' : ''}</div><div class="small muted">${u.has_password ? 'Has chosen a password' : 'Has not signed in yet'}</div></div>
+    const shareOpts = (cur, self) => `<option value="">Own separate books</option>` + us.filter(u => !u.share_of && !u.is_admin && u.username !== self).map(u => `<option value="${esc(u.username)}" ${u.username === cur ? 'selected' : ''}>Shares ${esc(u.display)}'s books</option>`).join('');
+    const canOpts = c => `<option value="change" ${c ? 'selected' : ''}>Can change things</option><option value="view" ${c ? '' : 'selected'}>Can only look</option>`;
+    userCard = `<div class="card"><h2>People who can sign in</h2><p class="muted small">Each person has their own separate sheet, unless you link them to share someone else's. A linked person sees and works in the other person's books, and the other person never sees theirs. A new person gets a temporary password from you and chooses their own the first time they sign in. Don't send passwords by text or email; tell them in person.</p>
+    <div class="divider">${us.map(u => `<div class="rowline" data-user="${esc(u.username)}"><div class="field" style="flex:1 1 150px"><div class="t">${esc(u.display)}${u.is_admin ? ' <span class="pill">administrator</span>' : ''}</div><div class="small muted">${u.has_password ? 'Has chosen a password' : 'Has not signed in yet'}</div></div>
+      ${u.is_admin ? '' : `<div class="field"><label>Books</label><select data-f="share">${shareOpts(u.share_of, u.username)}</select></div><div class="field sm"><label>Access</label><select data-f="can">${canOpts(u.can_edit)}</select></div><button class="btn sm" data-act="user-share" data-name="${esc(u.username)}">Save</button>`}
       <div class="row"><button class="btn sm" data-act="user-reset" data-name="${esc(u.username)}">Reset password</button>${u.username === ME.username ? '' : `<button class="btn sm danger" data-act="user-del" data-name="${esc(u.username)}">Remove</button>`}</div></div>`).join('')}</div>
-    <form class="row" data-act="user-add" style="margin-top:10px"><input name="username" placeholder="Name" required maxlength="30" aria-label="New person's name"><input name="password" type="password" placeholder="Temporary password" minlength="8" required autocomplete="new-password" aria-label="Temporary password"><button class="btn sm primary">Add person</button></form></div>`;
+    <form class="rowline new" data-act="user-add"><div class="field"><label>Name</label><input name="username" placeholder="Name" required maxlength="30" aria-label="New person's name"></div>
+      <div class="field"><label>Temporary password</label><input name="password" type="password" placeholder="8 or more characters" minlength="8" required autocomplete="new-password" aria-label="Temporary password"></div>
+      <div class="field"><label>Books</label><select name="share_with" aria-label="Books">${shareOpts('', '')}</select></div>
+      <div class="field sm"><label>Access</label><select name="can_edit" aria-label="Access">${canOpts(true)}</select></div>
+      <button class="btn sm primary">Add person</button></form></div>`;
   }
-  const extra = `<div class="card"><h2>Menu</h2><div class="field" style="max-width:260px"><label for="nav">Where the menu sits</label><select id="nav" data-act="nav"><option value="left" ${ST.nav !== 'top' ? 'selected' : ''}>Down the left side</option><option value="top" ${ST.nav === 'top' ? 'selected' : ''}>Across the top</option></select></div></div>
-  <div class="card"><h2>Bank accounts and cash floats</h2><p class="muted small">The float is the least each account keeps. Home works out how much to move in so nothing drops below it once the cards and bank debits are paid.</p>
-   <div class="tbl-wrap"><table><thead><tr><th>Account name</th><th>Float</th></tr></thead><tbody>${acctNames.map(([k, nk, fk]) => `<tr><td><input data-s="${nk}" value="${esc(ST[nk])}" aria-label="Name" maxlength="30"></td><td><input data-sc="${fk}" value="${dollars(+ST[fk] || 0)}" inputmode="decimal" size="9" aria-label="Float for ${esc(ST[nk])}"></td></tr>`).join('')}</tbody></table></div>
-   <div class="field" style="margin-top:10px;max-width:420px"><label for="etp">E-transfer people (comma separated)</label><input id="etp" data-act="etp" value="${esc(people)}"></div>
-   <button class="btn primary" data-act="accts-save" style="margin-top:10px">Save</button></div>
-  ${userCard}`;
-  $('#main').innerHTML = `<h1>Setup</h1>
-  ${extra}
+  const acctRows = L.accounts.map(a => `<div class="rowline" data-acct="${a.key}"><div class="field"><label>Account name</label><input data-f="aname" value="${esc(a.name)}" maxlength="30"></div>
+     <div class="field sm"><label>Float</label><span class="mi"><i>$</i><input data-f="afloat" value="${dollars(a.float || 0)}" inputmode="decimal" size="8" aria-label="Float for ${esc(a.name)}"></span></div>
+     <div class="row"><button class="btn sm" data-act="acct-save" data-key="${a.key}">Save</button><button class="btn sm danger" data-act="acct-del" data-key="${a.key}" data-name="${esc(a.name)}">Remove</button></div></div>`).join('');
+  const T = (k, n) => `<button type="button" class="stab ${SETUPTAB === k ? 'on' : ''}" role="tab" aria-selected="${SETUPTAB === k}" data-act="stab" data-tab="${k}">${n}</button>`;
+  const P = (k, inner) => `<div class="spanel" data-panel="${k}" ${SETUPTAB === k ? '' : 'hidden'}>${inner}</div>`;
+
+  const display = `<div class="card"><h2>Menu</h2><div class="field" style="max-width:260px"><label for="nav">Where the menu sits</label><select id="nav" data-act="nav"><option value="left" ${ST.nav !== 'top' ? 'selected' : ''}>Down the left side</option><option value="top" ${ST.nav === 'top' ? 'selected' : ''}>Across the top</option></select></div></div>
+  <div class="card"><h2>Appearance</h2><p class="muted small">Cream for light, charcoal for dark. Saved on your server, so it follows you to your other devices.</p>
+   <div class="field" style="max-width:240px"><label for="mode">Light or dark</label><select id="mode" data-act="mode"><option value="auto" ${THEME.mode === 'auto' ? 'selected' : ''}>Match my device</option><option value="light" ${THEME.mode === 'light' ? 'selected' : ''}>Light</option><option value="dark" ${THEME.mode === 'dark' ? 'selected' : ''}>Dark</option></select></div></div>
+  ${userCard}
+  <div class="card"><h2>Names on the Income tab</h2><p class="muted small">The two pay boxes on each month's Income tab.</p>
+   <div class="row" style="align-items:flex-end"><div class="field"><label for="pl1">First pay box</label><input id="pl1" data-s="pay_label_1" value="${esc(ST.pay_label_1 || '')}" maxlength="30"></div>
+   <div class="field"><label for="pl2">Second pay box</label><input id="pl2" data-s="pay_label_2" value="${esc(ST.pay_label_2 || '')}" maxlength="30"></div>
+   <button class="btn primary" data-act="settings-save">Save</button></div></div>`;
+
+  const accounts = `<div class="card"><h2>Bank accounts and cash floats</h2><p class="muted small">The float is the least each account keeps. Home works out how much to move in so nothing drops below it once the cards and bank debits are paid. Removing an account only hides it from now on; its past balances stay.</p>
+   ${acctRows}
+   <form class="rowline new" data-act="acct-add"><div class="field"><label>New account</label><input name="name" placeholder="e.g. Savings" required maxlength="30"></div><div class="field sm"><label>Float</label><span class="mi"><i>$</i><input name="float" inputmode="decimal" placeholder="0.00" size="8"></span></div><button class="btn sm primary">Add account</button></form>
+   <div class="field" style="margin-top:14px;max-width:300px"><label for="cardsfrom">Credit cards are paid from</label><select id="cardsfrom" data-act="cards-from">${L.accounts.map(a => `<option value="${a.key}" ${a.key === ST.cards_account ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select></div></div>
+  <div class="card"><h2>E-transfer people</h2><p class="muted small">People who send you e-transfers. Each gets a box on the Income tab. Removing someone only hides their box; amounts already entered stay.</p>
+   ${people.map(p => `<div class="rowline" data-person="${esc(p)}"><div class="field"><label>Name</label><input data-f="pname" value="${esc(p)}" maxlength="40"></div><div class="row"><button class="btn sm" data-act="etp-save" data-name="${esc(p)}">Save</button><button class="btn sm danger" data-act="etp-del" data-name="${esc(p)}">Remove</button></div></div>`).join('') || '<p class="small muted">No one yet.</p>'}
+   <form class="rowline new" data-act="etp-add"><div class="field"><label>New person</label><input name="name" required maxlength="40" placeholder="Name"></div><button class="btn sm primary">Add person</button></form></div>
+  <div class="card"><h2>Bank debits (pre-authorized payments)</h2><p class="muted small">What leaves your bank account each month. The day is optional.</p>
+   <div class="drows">${debRows}${debNew}</div></div>
   <div class="card"><h2>Emergency fund</h2><div class="row">
    <div class="field"><label for="s1">Average over the last (months)</label><input id="s1" data-s="avg_months" value="${esc(st.avg_months)}" inputmode="numeric" size="3"></div>
    <div class="field"><label for="s2">Keep aside (months of spending)</label><input id="s2" data-s="fund_multiple" value="${esc(st.fund_multiple)}" inputmode="numeric" size="3"></div>
@@ -559,12 +591,9 @@ async function viewSetup() {
    <div class="field"><label for="s4">Insurance increase (%)</label><input id="s4" data-s="insurance_bump" value="${esc(st.insurance_bump)}" inputmode="numeric" size="3"></div>
    <div class="field"><label for="s5">One-off expenses</label><select id="s5" data-s="exclude_one_offs"><option value="0" ${st.exclude_one_offs !== '1' ? 'selected' : ''}>Count them (higher target)</option><option value="1" ${st.exclude_one_offs === '1' ? 'selected' : ''}>Leave out ones I flag</option></select></div>
    <button class="btn primary" data-act="settings-save" style="align-self:flex-end">Save</button></div>
-   <p class="small muted">Target = (average monthly needs + the insurance increase on House and Car Insurance) × months to keep aside.</p></div>
-  <div class="card"><h2>Appearance</h2><p class="muted small">Cream for light, charcoal for dark. Saved on your server, so it follows you to your other devices.</p>
-   <div class="field" style="max-width:240px"><label for="mode">Light or dark</label><select id="mode" data-act="mode"><option value="auto" ${THEME.mode === 'auto' ? 'selected' : ''}>Match my device</option><option value="light" ${THEME.mode === 'light' ? 'selected' : ''}>Light</option><option value="dark" ${THEME.mode === 'dark' ? 'selected' : ''}>Dark</option></select></div></div>
-  <div class="card"><h2>Bank debits (pre-authorized payments)</h2><p class="muted small">What leaves your bank account each month. The day is optional.</p>
-   <div class="drows">${debRows}${debNew}</div></div>
-  <div class="card"><h2>Categories</h2><p class="muted small">These match the sections and rows in your spreadsheet.</p>${catRows}
+   <p class="small muted">Target = (average monthly needs + the insurance increase on House and Car Insurance) × months to keep aside.</p></div>`;
+
+  const cats = `<div class="card"><h2>Categories</h2><p class="muted small">Open a section to rename it, change what it counts as, or edit its categories. A section or category can only be removed once nothing is filed under it.</p>${catRows}
    <form class="row" data-act="section-add" style="margin-top:10px"><input name="name" placeholder="New section" required aria-label="New section"><select name="bucket" aria-label="Section type"><option value="needs">Needs</option><option value="wants">Wants</option><option value="savings">Savings</option></select><button class="btn sm primary">Add section</button></form></div>
   <div class="card"><h2>Money back and adjustments</h2><p class="muted small">How each row counts in "unused". Income adds it to your pay (or takes it off). Reduces takes it off needs or wants. This is set up to match your spreadsheet.</p>
    <div class="tbl-wrap"><table><thead><tr><th>Row</th><th>In income</th><th>Reduces</th><th></th></tr></thead><tbody>${L.items.filter(i => i.section === 'Money Back').map(i => `<tr data-mbitem="${i.id}" data-section="${i.section_id}" data-name="${esc(i.name)}"><td>${esc(i.name)}</td>
@@ -574,14 +603,19 @@ async function viewSetup() {
   <div class="card"><h2>Vendor rules</h2><p class="muted small">When a statement line contains the text on the left, it goes to that category.</p>
    <form class="row" data-act="rule-add"><input name="pattern" placeholder="Vendor text, e.g. SAVE ON FOODS" required aria-label="Vendor text"><select name="item" required aria-label="Category">${itemOptions(null, true)}</select><button class="btn sm primary">Add rule</button></form>
    <div class="row" style="margin:8px 0"><button class="btn sm" data-act="reapply">Re-check Uncategorized lines</button><span class="small muted">Runs the rules again over anything filed as Uncategorized.</span></div>
-   <details><summary>${rules.length} rules</summary><div class="tbl-wrap"><table><tbody>${ruleRows}</tbody></table></div></details></div>
-  <div class="card"><h2>Load history from your spreadsheet</h2><p class="muted small">Pick your monthly workbook (the one with a tab per month). Tabs like "November 2026" are read, and nothing is saved until you confirm.</p>
+   <details><summary>${rules.length} rules (change or remove any)</summary>${ruleRows}</details></div>`;
+
+  const data = `<div class="card"><h2>Load history from your spreadsheet</h2><p class="muted small">Pick your monthly workbook (the one with a tab per month). Tabs like "November 2026" are read, and nothing is saved until you confirm.</p>
    <div class="row"><input type="file" id="wb" accept=".xlsx"><button class="btn" data-act="wb-preview">Preview</button></div><div id="wbout"></div></div>
   <div class="card"><h2>Your data</h2>
    <p class="small muted">The backup holds everything you have entered: statements, categories, rules, incomes, balances and settings. Keep it somewhere private, and download a fresh one every month or two. Moving to a new Docker container? Start it, sign in, and restore the file here.</p>
    <div class="row"><a class="btn primary" href="/api/backup" download>Download a backup</a><a class="btn" href="/api/export.csv" download>Download transactions (CSV)</a><button class="btn" data-act="logout">Sign out</button></div>
    <div class="stack" style="margin-top:14px"><label for="rsfile">Restore from a backup file (replaces what is here now)</label>
    <div class="row"><input id="rsfile" type="file" accept=".db"><button class="btn danger" data-act="restore">Restore</button></div></div></div>`;
+
+  $('#main').innerHTML = `<h1>Setup</h1>
+  <div class="subtabs" role="tablist">${T('display', 'Display and people')}${T('accounts', 'Accounts and floats')}${T('cats', 'Categories and rules')}${T('data', 'Your data')}</div>
+  <div class="spanels">${P('display', display)}${P('accounts', accounts)}${P('cats', cats)}${P('data', data)}</div>`;
 }
 
 // ---------------------------------------------------------------- events
@@ -596,6 +630,7 @@ document.addEventListener('change', async e => {
   else if (a === 'force') { IMP[+t.dataset.i].force = t.checked; renderImp(); }
   else if (a === 'remember') REMEMBER = t.checked;
   else if (a === 'debit-acct') { try { await api(`/api/bank-debits/${t.dataset.id}/account`, {method: 'PATCH', json: {account: t.value}}); toast('Saved.'); refresh(); } catch (err) { toast(err.message); } }
+  else if (a === 'cards-from') { try { await api('/api/settings', {method: 'PUT', json: {cards_account: t.value}}); ST.cards_account = t.value; toast('Saved.'); } catch (err) { toast(err.message); } }
   else if (a === 'nav') { applyNav(t.value); ST.nav = t.value; try { await api('/api/settings', {method: 'PUT', json: {nav: t.value}}); toast('Saved.'); } catch (err) { toast(err.message); } }
   else if (a === 'mode') { applyTheme(THEME.theme, t.value); try { await api('/api/settings', {method: 'PUT', json: {mode: t.value}}); toast('Saved.'); } catch (err) { toast(err.message); } }
   else if (a === 'retag' || a === 'tx-oneoff') {
@@ -614,10 +649,12 @@ document.addEventListener('submit', async e => {
     if (a === 'item-add') await api('/api/items', {json: {section_id: +f.dataset.section, name: v.name}});
     else if (a === 'section-add') await api('/api/sections', {json: {name: v.name, bucket: v.bucket}});
     else if (a === 'rule-add') await api('/api/rules', {json: {pattern: v.pattern, item_id: +v.item}});
-    else if (a === 'user-add') { await api('/api/users', {json: {username: v.username, password: v.password}}); toast('Person added.'); }
+    else if (a === 'user-add') { await api('/api/users', {json: {username: v.username, password: v.password, share_with: v.share_with || null, can_edit: v.can_edit !== 'view'}}); toast('Person added.'); }
+    else if (a === 'acct-add') { const fl = toCents(v.float || '0'); if (isNaN(fl) || fl < 0) throw new Error('Enter the float as a dollar amount.'); await api('/api/accounts', {json: {name: v.name, float: fl}}); }
+    else if (a === 'etp-add') await api('/api/etransfer-people', {json: {name: v.name}});
     else if (a === 'pw-change') { await api('/api/password', {json: {current: v.current, password: v.password}}); toast('Password changed.'); f.reset(); }
     else if (a === 'card-add') { await api('/api/cards', {json: {name: v.name}}); toast('Card added.'); return viewImport(); }
-    toast('Added.'); viewSetup();
+    toast('Added.'); await loadLookups(); viewSetup();
   } catch (err) { toast(err.message); }
 });
 document.addEventListener('click', async e => {
@@ -627,6 +664,8 @@ document.addEventListener('click', async e => {
     if (a === 'mtab') switchTab(b.closest('.mbody') || $('#main'), b.dataset.tab);
     else if (a === 'dd') toggleDD(b);
     else if (a === 'wheel') { const box = b.closest('.mbody') || $('#main'); switchTab(box, 'spend'); const g = box.querySelector('#grp-' + b.dataset.b); if (g) { const h = g.querySelector('.ddh'); if (h.getAttribute('aria-expanded') !== 'true') toggleDD(h); setTimeout(() => g.scrollIntoView({behavior: 'smooth', block: 'start'}), 120); } }
+    else if (a === 'older') { SHOWALL = !SHOWALL; refresh(); }
+    else if (a === 'stab') setupTab(b.dataset.tab);
     else if (a === 'month-toggle') await openMonth(b.dataset.month);
     else if (a === 'fund-toggle') { const p = $('#fundfull'), open = p.hidden; b.setAttribute('aria-expanded', String(open)); b.classList.toggle('on', open); if (open) slide(p, true); else slide(p, false, () => { p.innerHTML = fundFull(HOMEDATA); }); }
     else if (a === 'paid') { await api('/api/statements/' + b.dataset.id, {method: 'PATCH', json: {paid: b.dataset.paid === '1'}}); refresh(); }
@@ -640,19 +679,25 @@ document.addEventListener('click', async e => {
     else if (a === 'entry-pick') { const id = await pickCategory(+b.dataset.item || null, 'Where should this entry go?', ''); if (id) { b.dataset.item = id; b.classList.remove('empty'); b.firstElementChild.textContent = itemLabel(id); } }
     else if (a === 'entry-add') { const it = +$('#enCat').dataset.item; const amt = toCents($('#enAmt').value); if (!it) throw new Error('Choose a category first.'); if (isNaN(amt) || amt === 0) throw new Error('Enter an amount.'); await api('/api/transactions', {json: {month: b.dataset.month, item_id: it, amount: amt, description: $('#enNote').value, card_id: $('#enCard').value ? +$('#enCard').value : null}}); toast('Added.'); refresh(); }
     else if (a === 'save') await saveStatement(+b.dataset.i);
-    else if (a === 'accts-save') {
-      const body = {};
-      document.querySelectorAll('[data-s^=name_]').forEach(i => body[i.dataset.s] = i.value);
-      for (const i of document.querySelectorAll('[data-sc]')) { const c = toCents(i.value || '0'); if (isNaN(c) || c < 0) throw new Error('Enter each float as a dollar amount.'); body[i.dataset.sc] = String(c); }
-      body.etransfer_people = JSON.stringify($('#etp').value.split(',').map(x => x.trim()).filter(Boolean));
-      await api('/api/settings', {method: 'PUT', json: body}); toast('Saved.'); viewSetup();
-    }
+    else if (a === 'acct-save') { const row = b.closest('[data-acct]'); const f = toCents(row.querySelector('[data-f=afloat]').value || '0'); if (isNaN(f) || f < 0) throw new Error('Enter the float as a dollar amount.'); await api('/api/accounts/' + b.dataset.key, {method: 'PATCH', json: {name: row.querySelector('[data-f=aname]').value, float: f}}); toast('Saved.'); viewSetup(); }
+    else if (a === 'acct-del') { if (confirm(`Remove ${b.dataset.name}? It is only hidden from now on. Past balances stay, and any bank debits paid from it move to the account your cards are paid from.`)) { await api('/api/accounts/' + b.dataset.key, {method: 'DELETE'}); toast('Removed.'); viewSetup(); } }
+    else if (a === 'etp-save') { const row = b.closest('[data-person]'); await api('/api/etransfer-people', {method: 'PATCH', json: {name: b.dataset.name, new_name: row.querySelector('[data-f=pname]').value}}); toast('Saved.'); viewSetup(); }
+    else if (a === 'etp-del') { if (confirm(`Remove ${b.dataset.name} from the list? Amounts already entered stay in the totals.`)) { await api('/api/etransfer-people', {method: 'DELETE', json: {name: b.dataset.name}}); toast('Removed.'); viewSetup(); } }
+    else if (a === 'user-share') { const row = b.closest('[data-user]'); await api(`/api/users/${encodeURIComponent(b.dataset.name)}/share`, {method: 'PUT', json: {share_with: row.querySelector('[data-f=share]').value || null, can_edit: row.querySelector('[data-f=can]').value !== 'view'}}); toast('Saved.'); viewSetup(); }
+    else if (a === 'section-save') { const box = b.closest('details'); await api('/api/sections/' + b.dataset.id, {method: 'PATCH', json: {name: box.querySelector('[data-f=sname]').value, bucket: box.querySelector('[data-f=sbucket]').value}}); toast('Saved.'); await loadLookups(); viewSetup(); }
+    else if (a === 'section-del') { if (confirm(`Remove the section ${b.dataset.name}?`)) { await api('/api/sections/' + b.dataset.id, {method: 'DELETE'}); toast('Removed.'); viewSetup(); } }
+    else if (a === 'item-save') { const row = b.closest('[data-item]'); await api('/api/items/' + b.dataset.id, {method: 'PATCH', json: {section_id: +b.dataset.section, name: row.querySelector('[data-f=iname]').value, offsets: b.dataset.off, income: +b.dataset.inc}}); toast('Saved.'); viewSetup(); }
+    else if (a === 'item-del') { if (confirm(`Remove the category ${b.dataset.name}?`)) { await api('/api/items/' + b.dataset.id, {method: 'DELETE'}); toast('Removed.'); viewSetup(); } }
+    else if (a === 'rule-save') { const row = b.closest('[data-rule]'); const it = row.querySelector('[data-f=ritem]').value; if (!it) throw new Error('Choose a category.'); await api('/api/rules/' + row.dataset.rule, {method: 'PUT', json: {pattern: row.querySelector('[data-f=pat]').value, item_id: +it, amount: b.dataset.amt ? +b.dataset.amt : null}}); toast('Saved.'); viewSetup(); }
     else if (a === 'user-reset') { const pw = prompt('Temporary password for ' + b.dataset.name + ' (8 or more characters). They will choose their own when they sign in.'); if (pw) { await api('/api/users/' + encodeURIComponent(b.dataset.name) + '/reset', {json: {password: pw}}); toast('Reset.'); viewSetup(); } }
     else if (a === 'user-del') { if (confirm('Remove ' + b.dataset.name + '? Their sheet is kept in the removed folder on the server, not deleted.')) { await api('/api/users/' + encodeURIComponent(b.dataset.name), {method: 'DELETE'}); toast('Removed.'); viewSetup(); } }
     else if (a === 'card-del') { if (confirm(`Remove ${b.dataset.name} from the list? Past statements stay.`)) { await api('/api/cards/' + b.dataset.id, {method: 'DELETE'}); toast('Removed.'); viewImport(); } }
     else if (a === 'drill') await drill(b);
     else if (a === 'delstmt') { if (confirm('Delete this statement and all of its transactions?')) { await api('/api/statements/' + b.dataset.id, {method: 'DELETE'}); refresh(); } }
     else if (a === 'postdebits') { const r = await api(`/api/months/${b.dataset.month}/post-bank-debits`, {method: 'POST'}); toast(r.posted ? `Recorded ${r.posted} bank debit${r.posted === 1 ? '' : 's'}.` : 'Nothing to add. Check that each bank debit has a category in Setup.'); refresh(); }
+    else if (a === 'tx-edit') { const row = b.closest('.tx'); row.querySelector('.desc').innerHTML = `<div class="txedit row"><span class="mi"><i>$</i><input data-te="amt" inputmode="decimal" value="${dollars(+b.dataset.amt)}" size="8" aria-label="Amount"></span><input data-te="desc" value="${esc(b.dataset.desc)}" aria-label="Note" maxlength="120" style="flex:1;min-width:140px"><button class="btn sm primary" data-act="tx-edit-save" data-id="${b.dataset.id}">Save</button></div>`; }
+    else if (a === 'tx-edit-save') { const row = b.closest('.tx'); const amt = toCents(row.querySelector('[data-te=amt]').value); if (isNaN(amt) || amt === 0) throw new Error('Enter an amount.'); await api('/api/transactions/' + b.dataset.id, {method: 'PATCH', json: {amount: amt, description: row.querySelector('[data-te=desc]').value}}); toast('Saved.'); refresh(); }
+    else if (a === 'card-rename') { const row = b.closest('.line'); await api('/api/cards/' + b.dataset.id, {method: 'PATCH', json: {name: row.querySelector('input').value}}); toast('Saved.'); await loadLookups(); viewImport(); }
     else if (a === 'tx-del') { await api('/api/transactions/' + b.dataset.id, {method: 'DELETE'}); refresh(); }
     else if (a === 'income-save') { const body = {}; for (const el of document.querySelectorAll('[data-inc]')) { const v = el.value.trim(); body[el.dataset.inc] = v === '' ? null : toCents(v); if (v !== '' && (isNaN(body[el.dataset.inc]) || body[el.dataset.inc] < 0)) throw new Error('Enter pay as a dollar amount.'); } await api(`/api/months/${b.dataset.month}/income`, {method: 'PUT', json: body}); toast('Income saved.'); refresh(); }
     else if (a === 'balance-save') { const body = {}; for (const el of document.querySelectorAll('[data-fund]')) { const v = el.value.trim(); if (v === '') { body[el.dataset.fund] = ''; continue; } const c = toCents(v); if (isNaN(c) || c < 0) throw new Error('Enter each balance as a number.'); body[el.dataset.fund] = String(c); } await api('/api/settings', {method: 'PUT', json: body}); toast('Balances saved.'); refresh(); }
@@ -660,7 +705,7 @@ document.addEventListener('click', async e => {
     else if (a === 'mb-save') { const tr = b.closest('tr'); await api('/api/items/' + tr.dataset.mbitem, {method: 'PATCH', json: {section_id: +tr.dataset.section, name: tr.dataset.name, offsets: tr.querySelector('[data-f=offsets]').value, income: +tr.querySelector('[data-f=income]').value}}); toast('Saved.'); }
     else if (a === 'debit-save' || a === 'debit-add') await saveDebit(b.closest('.drow'), a === 'debit-add');
     else if (a === 'debit-del') { await api('/api/bank-debits/' + b.closest('.drow').dataset.debit, {method: 'DELETE'}); viewSetup(); }
-    else if (a === 'rule-del') { await api('/api/rules/' + b.closest('tr').dataset.rule, {method: 'DELETE'}); viewSetup(); }
+    else if (a === 'rule-del') { await api('/api/rules/' + b.closest('[data-rule]').dataset.rule, {method: 'DELETE'}); viewSetup(); }
     else if (a === 'wb-preview') await workbook(false);
     else if (a === 'wb-commit') await workbook(true);
     else if (a === 'user-menu') { const m = $('#umenu'); m.hidden = !m.hidden; b.setAttribute('aria-expanded', String(!m.hidden)); }
@@ -693,7 +738,7 @@ async function drill(b) {
   box.innerHTML = `<div class="txs">${tx.map(t => `<div class="tx"><div class="d small num">${esc((t.txn_date || '').slice(5))}</div>
     <div class="desc">${esc(t.description)}<div class="small muted">${esc(t.card || '')}</div>${t.raw_line ? `<div class="small stline">Statement line${t.page ? ', page ' + t.page : ''}: <code>${esc(t.raw_line)}</code>${t.has_pdf ? ` <a href="/api/statements/${t.statement_id}/pdf#page=${t.page || 1}" target="_blank" rel="noopener">Open the PDF</a>` : ''}</div>` : (t.source === 'manual' ? '<div class="small muted">Entered by hand</div>' : '')}</div><div class="amt num">${money(t.amount)}</div>
     <div class="cat"><button type="button" class="btn pick" data-act="pick-tx" data-id="${t.id}" data-cur="${t.item_id}" data-desc="${esc(t.description)}" aria-label="Category"><span>${esc(itemLabel(t.item_id))}</span><span aria-hidden="true">▾</span></button>
-    <label class="oo"><input type="checkbox" data-act="tx-oneoff" data-id="${t.id}" ${t.one_off ? 'checked' : ''}> one-off</label>${t.source === 'statement' ? '' : ` <button class="btn sm danger" data-act="tx-del" data-id="${t.id}">Delete</button>`}</div></div>`).join('')}</div>`;
+    <label class="oo"><input type="checkbox" data-act="tx-oneoff" data-id="${t.id}" ${t.one_off ? 'checked' : ''}> one-off</label>${t.source === 'statement' ? '' : `${t.source === 'manual' ? ` <button class="btn sm" data-act="tx-edit" data-id="${t.id}" data-amt="${t.amount}" data-desc="${esc(t.description)}">Edit</button>` : ''} <button class="btn sm danger" data-act="tx-del" data-id="${t.id}">Delete</button>`}</div></div>`).join('')}</div>`;
   slide(box, true);
 }
 async function workbook(commit) {
