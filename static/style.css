@@ -477,3 +477,5 @@ form[data-act=user-add] .btn{margin-bottom:2px}
 .loginbanner .bannerlogo{padding:4px!important}.loginbanner .bl-word{font-size:1.8rem}
 
 .bannerlogo .bl-word{font-family:"Gelasio",Georgia,"Times New Roman",serif;font-weight:700;letter-spacing:-.01em}
+/* v36: phone wordmark centered */
+@media(max-width:859px){.topbanner{left:0;right:0;text-align:center;pointer-events:none}.topbanner .bannerlogo{display:inline-block}}
