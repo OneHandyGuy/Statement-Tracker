@@ -705,3 +705,27 @@ def test_edit_paid_from(client):
     assert t["paid_from"] == key and t["card_id"] is None and t["acct"] == "Rainy day"
     assert client.patch(f"/api/transactions/{t['id']}", json={"pay": "a:nope"}).status_code == 400
     assert client.patch(f"/api/transactions/{t['id']}", json={"pay": ""}).status_code == 200
+
+
+def test_edit_repeating_entry_from_this_month_on(client):
+    login(client)
+    key = client.post("/api/accounts", json={"name": "Rainy day", "float": 0}).json()["key"]
+    item = client.get("/api/lookups").json()["items"][0]["id"]
+    client.post("/api/transactions", json={"month": "2026-01", "item_id": item, "amount": 10000, "paid_from": key, "freq": "monthly", "start": "2026-01-05"})
+    ents = lambda m: client.get(f"/api/months/{m}/overview").json()["by_account_entries"]
+    assert [(e["date"], e["amount"]) for e in ents("2026-03")] == [("2026-03-05", 10000)]
+    t3 = [t for t in client.get("/api/transactions?month=2026-03").json() if t["source"] == "manual"][0]["id"]
+    # change amount and make it biweekly from March on
+    assert client.patch(f"/api/transactions/{t3}", json={"amount": 20000, "freq": "biweekly", "start": "2026-03-06"}).status_code == 200
+    assert [(e["date"], e["amount"]) for e in ents("2026-01")] == [("2026-01-05", 10000)]       # earlier months stay
+    assert [e["date"] for e in ents("2026-03")] == ["2026-03-06", "2026-03-20"]
+    assert all(e["amount"] == 20000 for e in ents("2026-03")) and all(e["freq"] == "biweekly" for e in ents("2026-04"))
+    assert [e["date"] for e in ents("2026-04")] == ["2026-04-03", "2026-04-17"]
+
+
+def test_current_month_is_always_listed(client):
+    login(client)
+    from server import service
+    months = [m["month"] for m in client.get("/api/months").json()]
+    assert service.current_month() in months
+    assert client.get(f"/api/months/{service.current_month()}/overview").status_code == 200

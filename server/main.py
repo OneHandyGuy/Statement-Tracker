@@ -330,7 +330,11 @@ def api_dashboard(c=Depends(conn)):
 def api_months(c=Depends(conn)):
     service.ensure_recurring(c)
     out = []
-    for m in calc.months_with_data(c):
+    months = calc.months_with_data(c)
+    now = service.current_month()
+    if now not in months:     # the new month is always there, ready to fill in, even when nothing is in it yet
+        months.append(now)
+    for m in months:
         f = calc.month_figures(c, m)
         out.append(dict(month=m, needs=f["needs"], wants=f["wants"], savings=f["savings"], income=f["income"], unused=f["unused"],
                         legacy=f["legacy"], flags=calc.month_flags(c, m), wheels=calc.month_wheels(f), paid=calc.month_paid_state(c, m)))
@@ -350,7 +354,7 @@ def api_month(month: str, c=Depends(conn)):
 def api_transactions(month: str, item_id: Optional[int] = None, c=Depends(conn)):
     service.ensure_recurring(c)
     q = """SELECT t.id,t.txn_date,t.description,t.amount,t.kind,t.one_off,t.source,t.item_id,k.name AS card,
-                  t.statement_id,t.raw_line,t.page,COALESCE(t.freq,'once') AS freq,(SELECT a.name FROM accounts a WHERE a.key=t.paid_from) AS acct,t.card_id,t.paid_from,(SELECT s.pdf_file IS NOT NULL FROM statements s WHERE s.id=t.statement_id) AS has_pdf
+                  t.statement_id,t.raw_line,t.page,COALESCE(t.freq,'once') AS freq,(SELECT a.name FROM accounts a WHERE a.key=t.paid_from) AS acct,t.card_id,t.paid_from,t.anchor,(SELECT s.pdf_file IS NOT NULL FROM statements s WHERE s.id=t.statement_id) AS has_pdf
            FROM transactions t LEFT JOIN cards k ON k.id=t.card_id WHERE t.month=?"""
     args = [month]
     if item_id:
@@ -451,6 +455,7 @@ class TxnPatch(BaseModel):
     description: Optional[str] = None
     paid: Optional[bool] = None
     paid_from: Optional[str] = None
+    start: Optional[str] = None           # new date: counts the payments from here
     pay: Optional[str] = None             # "" none, "c:ID" a credit card, "a:KEY" a bank account
     freq: Optional[str] = None
     day: Optional[int] = None             # 0 clears it
@@ -467,7 +472,9 @@ def patch_txn(tid: int, body: TxnPatch, c=Depends(conn)):
             service.remember_rules(c, [dict(description=t["description"], item_id=body.item_id)])
     if body.one_off is not None:
         c.execute("UPDATE transactions SET one_off=? WHERE id=?", (1 if body.one_off else 0, tid))
-    if body.paid is not None or body.paid_from is not None or body.pay is not None or body.freq is not None or body.day is not None:
+    repeating = t["source"] == "manual" and t["series_id"] and (t["freq"] or "once") != "once"
+    W, WA = (("series_id=? AND month>=?", (t["series_id"], t["month"])) if repeating else ("id=?", (tid,)))   # a repeating entry changes from this month on
+    if body.paid is not None or body.paid_from is not None or body.pay is not None or body.freq is not None or body.day is not None or body.start is not None:
         if t["source"] != "manual":
             raise HTTPException(400, "Only entries you typed in can be changed this way.")
         if body.paid is not None:
@@ -475,20 +482,23 @@ def patch_txn(tid: int, body: TxnPatch, c=Depends(conn)):
         if body.paid_from is not None:
             if not c.execute("SELECT 1 FROM accounts WHERE key=?", (body.paid_from,)).fetchone():
                 raise HTTPException(400, "That bank account is not in your list.")
-            c.execute("UPDATE transactions SET paid_from=?, card_id=NULL WHERE id=?", (body.paid_from, tid))
+            c.execute(f"UPDATE transactions SET paid_from=?, card_id=NULL WHERE {W}", (body.paid_from, *WA))
         if body.pay is not None:
             if body.pay == "":
-                c.execute("UPDATE transactions SET card_id=NULL, paid_from=NULL WHERE id=?", (tid,))
+                c.execute(f"UPDATE transactions SET card_id=NULL, paid_from=NULL WHERE {W}", WA)
             elif body.pay.startswith("c:") and body.pay[2:].isdigit() and c.execute("SELECT 1 FROM cards WHERE id=?", (int(body.pay[2:]),)).fetchone():
-                c.execute("UPDATE transactions SET card_id=?, paid_from=NULL WHERE id=?", (int(body.pay[2:]), tid))
+                c.execute(f"UPDATE transactions SET card_id=?, paid_from=NULL WHERE {W}", (int(body.pay[2:]), *WA))
             elif body.pay.startswith("a:") and c.execute("SELECT 1 FROM accounts WHERE key=?", (body.pay[2:],)).fetchone():
-                c.execute("UPDATE transactions SET paid_from=?, card_id=NULL WHERE id=?", (body.pay[2:], tid))
+                c.execute(f"UPDATE transactions SET paid_from=?, card_id=NULL WHERE {W}", (body.pay[2:], *WA))
             else:
                 raise HTTPException(400, "Choose a card or a bank account from the list.")
-        if body.freq is not None:
-            if body.freq not in FREQS:
-                raise HTTPException(400, "Choose how often.")
-            c.execute("UPDATE transactions SET freq=? WHERE id=?", (body.freq, tid))
+        if body.freq is not None and body.freq not in FREQS:
+            raise HTTPException(400, "Choose how often.")
+        if body.start:
+            try:
+                date.fromisoformat(body.start)
+            except ValueError:
+                raise HTTPException(400, "That date does not look right.")
         if body.day is not None:
             if not 0 <= body.day <= 31:
                 raise HTTPException(400, "The day must be between 1 and 31.")
@@ -499,10 +509,38 @@ def patch_txn(tid: int, body: TxnPatch, c=Depends(conn)):
         if body.amount is not None:
             if body.amount == 0 or abs(body.amount) > 10**10:
                 raise HTTPException(400, "Enter an amount.")
-            c.execute("UPDATE transactions SET amount=? WHERE id=?", (body.amount, tid))
+            c.execute(f"UPDATE transactions SET amount=? WHERE {W}", (body.amount, *WA))
         if body.description is not None:
-            c.execute("UPDATE transactions SET description=? WHERE id=?", ((body.description.strip() or "Entered by hand")[:120], tid))
+            c.execute(f"UPDATE transactions SET description=? WHERE {W}", ((body.description.strip() or "Entered by hand")[:120], *WA))
+    if t["source"] == "manual" and (body.freq or body.start):
+        _redo_schedule(c, tid, body.freq, body.start)
     return {"ok": True}
+
+
+def _redo_schedule(c, tid, freq, start):
+    """A changed how-often or date applies from this entry's month on: its later lines are rebuilt, earlier months stay."""
+    t = c.execute("SELECT * FROM transactions WHERE id=?", (tid,)).fetchone()
+    freq = freq or t["freq"] or "once"
+    anchor = start or t["anchor"] or (t["txn_date"] if freq == "once" else None)
+    sid = t["series_id"] or t["id"]
+    paid = {r["txn_date"]: r["paid_on"] for r in c.execute("SELECT txn_date, paid_on FROM transactions WHERE series_id=? AND month=? AND paid_on IS NOT NULL", (sid, t["month"]))}
+    if (t["freq"] or "once") != "once":
+        c.execute("DELETE FROM transactions WHERE series_id=? AND month>=?", (sid, t["month"]))
+        c.execute("DELETE FROM series_stop WHERE series_id=?", (sid,))
+    else:
+        c.execute("DELETE FROM transactions WHERE id=?", (tid,))
+    month = t["month"]
+    if freq == "once":
+        month = anchor[:7] if anchor else month
+        dates = [anchor or month + "-01"]
+    else:
+        dates = service.pay_dates(freq, anchor, month)
+        if not dates and anchor:
+            month = anchor[:7]; dates = service.pay_dates(freq, anchor, month)
+    for d in dates:
+        c.execute("""INSERT INTO transactions(month,txn_date,description,amount,item_id,card_id,kind,source,paid_from,freq,day,series_id,anchor,paid_on)
+                     VALUES(?,?,?,?,?,?,'purchase','manual',?,?,?,?,?,?)""",
+                  (month, d, t["description"], t["amount"], t["item_id"], t["card_id"], t["paid_from"], freq, t["day"], sid, anchor, paid.get(d)))
 
 
 @app.delete("/api/transactions/{tid}", dependencies=auth)

@@ -299,6 +299,17 @@ import calendar as _cal
 from datetime import timedelta as _td
 
 
+def current_month():
+    """This month on the owner's clock (APP_TZ, default Alberta), so a new month starts at local midnight, not UTC midnight."""
+    import os, time as _t
+    from datetime import datetime
+    try:
+        from zoneinfo import ZoneInfo
+        return datetime.now(ZoneInfo(os.environ.get("APP_TZ", "America/Edmonton"))).strftime("%Y-%m")
+    except Exception:
+        return _t.strftime("%Y-%m")
+
+
 def _add_months(m, n):
     y, mo = int(m[:4]), int(m[5:7])
     t = y * 12 + (mo - 1) + n
@@ -339,8 +350,7 @@ def ensure_recurring(c, upto=None):
     """Hand entries marked weekly, biweekly, semi-monthly, monthly or yearly carry into each later month, up to this
     month, one line per payment date. It carries on only from a month where the entry exists and has not been stopped
     (deleting an entry stops it from then on). Paid ticks do not carry over; edited amounts do."""
-    import time as _t
-    upto = upto or _t.strftime("%Y-%m")
+    upto = upto or current_month()
     first = c.execute("SELECT MIN(month) FROM transactions WHERE source='manual' AND COALESCE(freq,'once')<>'once'").fetchone()[0]
     if not first or first >= upto:
         return 0
