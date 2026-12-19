@@ -171,6 +171,7 @@ def init(path=None, generic=False):
         addcol("transactions", "day", "INTEGER")
         addcol("transactions", "paid_on", "TEXT")
         addcol("transactions", "series_id", "INTEGER")
+        addcol("transactions", "anchor", "TEXT")
         if generic and not c.execute("SELECT 1 FROM settings WHERE key='generic_v'").fetchone():
             # a sheet made before this rule that nobody has used yet: start it again clean, without anyone else's names or cards
             used = sum(c.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0] for t in ("transactions", "statements", "incomes", "balances", "month_summaries"))

@@ -491,3 +491,4 @@ form[data-act=user-add] .btn{margin-bottom:2px}
 .tx .cat .pick>span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .tx .acts{display:flex;gap:8px;justify-content:flex-end;flex:none;min-width:150px}
 @media(min-width:860px){.tx{grid-template-columns:56px minmax(0,1fr) 100px 440px}}
+.dayin[type=date]{width:9.5em!important}

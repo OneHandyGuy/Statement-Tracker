@@ -674,3 +674,34 @@ def test_repeating_entries_carry_forward_and_delete_from_then_on(client):
     mid = [t for t in client.get("/api/transactions?month=2026-03").json() if t["description"] == "rep"][0]["id"]
     assert client.delete(f"/api/transactions/{mid}").status_code == 200
     assert len(ent("2026-02")) == 1 and ent("2026-03") == [] and ent("2026-05") == []
+
+
+def test_biweekly_entry_has_a_line_for_every_pay_date(client):
+    login(client)
+    key = client.post("/api/accounts", json={"name": "Rainy day", "float": 0}).json()["key"]
+    item = client.get("/api/lookups").json()["items"][0]["id"]
+    r = client.post("/api/transactions", json={"month": "2026-01", "item_id": item, "amount": 66100, "paid_from": key, "freq": "biweekly", "start": "2026-01-02"})
+    assert r.status_code == 200
+    dates = lambda m: [e["date"] for e in client.get(f"/api/months/{m}/overview").json()["by_account_entries"]]
+    assert dates("2026-01") == ["2026-01-02", "2026-01-16", "2026-01-30"]       # three Fridays
+    assert dates("2026-02") == ["2026-02-13", "2026-02-27"]                       # only two
+    assert dates("2026-03") == ["2026-03-13", "2026-03-27"]
+    sec = [t for t in client.get("/api/transactions?month=2026-01").json() if t["txn_date"] == "2026-01-16"][0]["id"]
+    assert client.delete(f"/api/transactions/{sec}").status_code == 200
+    assert dates("2026-01") == ["2026-01-02"] and dates("2026-02") == [] and dates("2026-06") == []
+    # monthly with a date lands on that day; semi-monthly gives two
+    client.post("/api/transactions", json={"month": "2026-04", "item_id": item, "amount": 1000, "paid_from": key, "freq": "semimonthly", "start": "2026-04-01"})
+    assert dates("2026-05") == ["2026-05-01", "2026-05-16"]
+
+
+def test_edit_paid_from(client):
+    login(client)
+    key = client.post("/api/accounts", json={"name": "Rainy day", "float": 0}).json()["key"]
+    item = client.get("/api/lookups").json()["items"][0]["id"]
+    client.post("/api/transactions", json={"month": "2026-01", "item_id": item, "amount": 500})
+    t = [x for x in client.get("/api/transactions?month=2026-01").json() if x["source"] == "manual"][0]
+    assert client.patch(f"/api/transactions/{t['id']}", json={"pay": "a:" + key}).status_code == 200
+    t = [x for x in client.get("/api/transactions?month=2026-01").json() if x["id"] == t["id"]][0]
+    assert t["paid_from"] == key and t["card_id"] is None and t["acct"] == "Rainy day"
+    assert client.patch(f"/api/transactions/{t['id']}", json={"pay": "a:nope"}).status_code == 400
+    assert client.patch(f"/api/transactions/{t['id']}", json={"pay": ""}).status_code == 200

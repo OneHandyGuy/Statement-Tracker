@@ -295,16 +295,50 @@ def import_workbook(c, data, commit=False):
 
 
 # ---------------------------------------------------------------- entries that repeat
+import calendar as _cal
+from datetime import timedelta as _td
+
+
 def _add_months(m, n):
     y, mo = int(m[:4]), int(m[5:7])
     t = y * 12 + (mo - 1) + n
     return f"{t // 12:04d}-{t % 12 + 1:02d}"
 
 
+def pay_dates(freq, anchor, month):
+    """The dates in `month` (YYYY-MM) that an entry falls on, counted from its starting date. Weekly and biweekly follow
+    the calendar, so some months have an extra one. With no starting date there is one line, on the 1st."""
+    if not anchor:
+        return [month + "-01"]
+    a = date.fromisoformat(anchor)
+    y, mo = int(month[:4]), int(month[5:7])
+    last = _cal.monthrange(y, mo)[1]
+    first_day, last_day = date(y, mo, 1), date(y, mo, last)
+    out = []
+    if freq in ("weekly", "biweekly"):
+        step = 7 if freq == "weekly" else 14
+        d = a
+        if d < first_day:
+            d = a + _td(days=((first_day - a).days + step - 1) // step * step)
+        while d <= last_day:
+            out.append(d); d += _td(days=step)
+    elif freq == "semimonthly":
+        other = a.day + 15 if a.day <= 15 else a.day - 15
+        out = [date(y, mo, min(x, last)) for x in sorted({a.day, other})]
+        out = [d for d in out if d >= a]
+    elif freq == "yearly":
+        d = date(y, mo, min(a.day, last)) if mo == a.month else None
+        out = [d] if d and d >= a else []
+    else:   # once, monthly
+        d = date(y, mo, min(a.day, last))
+        out = [d] if d >= a and (freq != "once" or (y, mo) == (a.year, a.month)) else []
+    return [d.isoformat() for d in out]
+
+
 def ensure_recurring(c, upto=None):
     """Hand entries marked weekly, biweekly, semi-monthly, monthly or yearly carry into each later month, up to this
-    month. A copy is made only if the entry exists in the month before and it has not been stopped (deleting an entry stops it from that month on). Yearly ones
-    come back in the same month a year later. Paid ticks do not carry over; edited amounts do."""
+    month, one line per payment date. It carries on only from a month where the entry exists and has not been stopped
+    (deleting an entry stops it from then on). Paid ticks do not carry over; edited amounts do."""
     import time as _t
     upto = upto or _t.strftime("%Y-%m")
     first = c.execute("SELECT MIN(month) FROM transactions WHERE source='manual' AND COALESCE(freq,'once')<>'once'").fetchone()[0]
@@ -313,10 +347,12 @@ def ensure_recurring(c, upto=None):
     made, m = 0, first
     while m < upto:
         m = _add_months(m, 1)
-        # monthly style
-        src = c.execute("""SELECT * FROM transactions WHERE source='manual' AND COALESCE(freq,'once') NOT IN ('once','yearly') AND month=?""",
+        src = c.execute("""SELECT * FROM transactions WHERE id IN (
+                 SELECT MIN(id) FROM transactions WHERE source='manual' AND COALESCE(freq,'once') NOT IN ('once','yearly') AND month=? GROUP BY COALESCE(series_id,id))""",
                         (_add_months(m, -1),)).fetchall()
-        src += c.execute("""SELECT * FROM transactions WHERE source='manual' AND freq='yearly' AND month=?""", (_add_months(m, -12),)).fetchall()
+        src += c.execute("""SELECT * FROM transactions WHERE id IN (
+                 SELECT MIN(id) FROM transactions WHERE source='manual' AND freq='yearly' AND month=? GROUP BY COALESCE(series_id,id))""",
+                         (_add_months(m, -12),)).fetchall()
         for r in src:
             sid = r["series_id"] or r["id"]
             if c.execute("SELECT 1 FROM transactions WHERE series_id=? AND month=?", (sid, m)).fetchone():
@@ -324,8 +360,9 @@ def ensure_recurring(c, upto=None):
             stop = c.execute("SELECT from_month FROM series_stop WHERE series_id=?", (sid,)).fetchone()
             if stop and stop[0] <= m:
                 continue
-            c.execute("""INSERT INTO transactions(month,txn_date,description,amount,item_id,card_id,kind,source,paid_from,freq,day,series_id)
-                         VALUES(?,?,?,?,?,?, 'purchase','manual',?,?,?,?)""",
-                      (m, m + "-01", r["description"], r["amount"], r["item_id"], r["card_id"], r["paid_from"], r["freq"], r["day"], sid))
-            made += 1
+            for d in pay_dates(r["freq"], r["anchor"], m):
+                c.execute("""INSERT INTO transactions(month,txn_date,description,amount,item_id,card_id,kind,source,paid_from,freq,day,series_id,anchor)
+                             VALUES(?,?,?,?,?,?, 'purchase','manual',?,?,?,?,?)""",
+                          (m, d, r["description"], r["amount"], r["item_id"], r["card_id"], r["paid_from"], r["freq"], r["day"], sid, r["anchor"]))
+                made += 1
     return made
