@@ -327,6 +327,7 @@ def api_dashboard(c=Depends(conn)):
 
 @app.get("/api/months", dependencies=auth)
 def api_months(c=Depends(conn)):
+    service.ensure_recurring(c)
     out = []
     for m in calc.months_with_data(c):
         f = calc.month_figures(c, m)
@@ -346,8 +347,9 @@ def api_month(month: str, c=Depends(conn)):
 
 @app.get("/api/transactions", dependencies=auth)
 def api_transactions(month: str, item_id: Optional[int] = None, c=Depends(conn)):
+    service.ensure_recurring(c)
     q = """SELECT t.id,t.txn_date,t.description,t.amount,t.kind,t.one_off,t.source,t.item_id,k.name AS card,
-                  t.statement_id,t.raw_line,t.page,(SELECT s.pdf_file IS NOT NULL FROM statements s WHERE s.id=t.statement_id) AS has_pdf
+                  t.statement_id,t.raw_line,t.page,COALESCE(t.freq,'once') AS freq,(SELECT a.name FROM accounts a WHERE a.key=t.paid_from) AS acct,(SELECT s.pdf_file IS NOT NULL FROM statements s WHERE s.id=t.statement_id) AS has_pdf
            FROM transactions t LEFT JOIN cards k ON k.id=t.card_id WHERE t.month=?"""
     args = [month]
     if item_id:
@@ -388,6 +390,11 @@ class ManualTxn(BaseModel):
     description: str = ""
     card_id: Optional[int] = None
     paid_from: Optional[str] = None
+    freq: str = "once"
+    day: Optional[int] = None
+
+
+FREQS = ("once", "weekly", "biweekly", "semimonthly", "monthly", "yearly")
 
 
 @app.post("/api/transactions", dependencies=auth)
@@ -400,12 +407,17 @@ def add_manual_txn(body: ManualTxn, c=Depends(conn)):
         raise HTTPException(400, "Choose a category.")
     if body.amount == 0 or abs(body.amount) > 10**10:
         raise HTTPException(400, "Enter an amount.")
-    desc = body.description.strip() or "Entered by hand"
+    desc = body.description.strip() or (c.execute("SELECT name FROM items WHERE id=?", (body.item_id,)).fetchone()[0])
     pf = body.paid_from or None
     if pf and not c.execute("SELECT 1 FROM accounts WHERE key=?", (pf,)).fetchone():
         raise HTTPException(400, "That bank account is not in your list.")
-    c.execute("""INSERT INTO transactions(month,txn_date,description,amount,item_id,card_id,kind,source,paid_from) VALUES(?,?,?,?,?,?,'purchase','manual',?)""",
-              (body.month, body.month + "-01", desc[:120], body.amount, body.item_id, None if pf else body.card_id, pf))
+    if body.freq not in FREQS:
+        raise HTTPException(400, "Choose how often: once, weekly, biweekly, semi-monthly, monthly or yearly.")
+    if body.day is not None and not 1 <= body.day <= 31:
+        raise HTTPException(400, "The day must be between 1 and 31.")
+    c.execute("""INSERT INTO transactions(month,txn_date,description,amount,item_id,card_id,kind,source,paid_from,freq,day) VALUES(?,?,?,?,?,?,'purchase','manual',?,?,?)""",
+              (body.month, body.month + "-01", desc[:120], body.amount, body.item_id, None if pf else body.card_id, pf, body.freq, body.day))
+    c.execute("UPDATE transactions SET series_id=id WHERE id=last_insert_rowid()")
     c.commit()
     return {"ok": True}
 
@@ -416,6 +428,10 @@ class TxnPatch(BaseModel):
     remember: bool = False
     amount: Optional[int] = None          # entries typed in by hand can be corrected
     description: Optional[str] = None
+    paid: Optional[bool] = None
+    paid_from: Optional[str] = None
+    freq: Optional[str] = None
+    day: Optional[int] = None             # 0 clears it
 
 
 @app.patch("/api/transactions/{tid}", dependencies=auth)
@@ -429,6 +445,23 @@ def patch_txn(tid: int, body: TxnPatch, c=Depends(conn)):
             service.remember_rules(c, [dict(description=t["description"], item_id=body.item_id)])
     if body.one_off is not None:
         c.execute("UPDATE transactions SET one_off=? WHERE id=?", (1 if body.one_off else 0, tid))
+    if body.paid is not None or body.paid_from is not None or body.freq is not None or body.day is not None:
+        if t["source"] != "manual":
+            raise HTTPException(400, "Only entries you typed in can be changed this way.")
+        if body.paid is not None:
+            c.execute("UPDATE transactions SET paid_on=? WHERE id=?", (time.strftime("%Y-%m-%d") if body.paid else None, tid))
+        if body.paid_from is not None:
+            if not c.execute("SELECT 1 FROM accounts WHERE key=?", (body.paid_from,)).fetchone():
+                raise HTTPException(400, "That bank account is not in your list.")
+            c.execute("UPDATE transactions SET paid_from=?, card_id=NULL WHERE id=?", (body.paid_from, tid))
+        if body.freq is not None:
+            if body.freq not in FREQS:
+                raise HTTPException(400, "Choose how often.")
+            c.execute("UPDATE transactions SET freq=? WHERE id=?", (body.freq, tid))
+        if body.day is not None:
+            if not 0 <= body.day <= 31:
+                raise HTTPException(400, "The day must be between 1 and 31.")
+            c.execute("UPDATE transactions SET day=? WHERE id=?", (body.day or None, tid))
     if body.amount is not None or body.description is not None:
         if t["source"] != "manual":
             raise HTTPException(400, "Lines from a statement can't be changed. Fix them by re-importing, or file them under another category.")
@@ -443,9 +476,12 @@ def patch_txn(tid: int, body: TxnPatch, c=Depends(conn)):
 
 @app.delete("/api/transactions/{tid}", dependencies=auth)
 def delete_txn(tid: int, c=Depends(conn)):
-    t = c.execute("SELECT source FROM transactions WHERE id=?", (tid,)).fetchone()
+    t = c.execute("SELECT source, month, series_id, freq FROM transactions WHERE id=?", (tid,)).fetchone()
     if t and t["source"] == "statement":
         raise HTTPException(400, "Statement lines can't be deleted one by one. Delete the whole statement instead.")
+    if t and t["source"] == "manual" and t["series_id"] and (t["freq"] or "once") != "once":   # a repeating entry goes from this month on
+        c.execute("DELETE FROM transactions WHERE series_id=? AND month>=?", (t["series_id"], t["month"]))
+        c.execute("INSERT OR REPLACE INTO series_stop(series_id,from_month) VALUES(?,?)", (t["series_id"], t["month"]))
     c.execute("DELETE FROM transactions WHERE id=?", (tid,))
     return {"ok": True}
 
@@ -984,13 +1020,16 @@ def remove_card(cid: int, c=Depends(conn)):
 # ------------------------------------------------------------------ the Home page, month by month
 @app.get("/api/months/{month}/overview", dependencies=auth)
 def month_overview(month: str, c=Depends(conn)):
+    service.ensure_recurring(c)
     o = calc.month_overview(c, db.settings(c), month)
     o["by_account"] = [dict(r) for r in c.execute(
         """SELECT a.name AS name, SUM(t.amount) AS total, COUNT(*) AS n FROM transactions t JOIN accounts a ON a.key=t.paid_from
            WHERE t.month=? AND t.paid_from IS NOT NULL GROUP BY a.key ORDER BY a.sort""", (month,))]
     o["by_account_entries"] = [dict(r) for r in c.execute(
-        """SELECT t.id, t.description, t.amount, a.name AS account FROM transactions t JOIN accounts a ON a.key=t.paid_from
-           WHERE t.month=? AND t.paid_from IS NOT NULL ORDER BY a.sort, t.id""", (month,))]
+        """SELECT t.id, t.description, t.amount, t.paid_from AS account_key, a.name AS account, i.name AS item,
+                  COALESCE(t.freq,'once') AS freq, t.day, t.paid_on IS NOT NULL AS paid
+           FROM transactions t JOIN accounts a ON a.key=t.paid_from LEFT JOIN items i ON i.id=t.item_id
+           WHERE t.month=? AND t.paid_from IS NOT NULL ORDER BY COALESCE(t.day,99), t.id""", (month,))]
     return o
 
 
@@ -1020,6 +1059,18 @@ def put_debit_paid(month: str, did: int, body: PaidIn, c=Depends(conn)):
         c.execute("DELETE FROM debit_paid WHERE month=? AND debit_id=?", (month, did))
     return {"ok": True}
 
+
+
+class DebitDay(BaseModel):
+    day: Optional[int] = None
+
+
+@app.patch("/api/bank-debits/{did}/day", dependencies=auth)
+def patch_debit_day(did: int, body: DebitDay, c=Depends(conn)):
+    if body.day is not None and not 1 <= body.day <= 31:
+        raise HTTPException(400, "The day must be between 1 and 31.")
+    c.execute("UPDATE bank_debits SET day_of_month=? WHERE id=?", (body.day, did))
+    return {"ok": True}
 
 
 class DebitAmt(BaseModel):

@@ -647,3 +647,30 @@ def test_bank_debit_amount_can_change_for_one_month(client):
     assert other["amount"] == usual
     client.put(f"/api/months/2026-01/debits/{did}/amount", json={"amount": None})
     assert not [x for x in client.get("/api/months/2026-01/overview").json()["debits"] if x["id"] == did][0]["changed"]
+
+
+def test_hand_entry_looks_like_a_debit(client):
+    login(client)
+    key = client.post("/api/accounts", json={"name": "Rainy day", "float": 0}).json()["key"]
+    item = client.get("/api/lookups").json()["items"][0]
+    assert client.post("/api/transactions", json={"month": "2026-01", "item_id": item["id"], "amount": 3000, "paid_from": key, "freq": "biweekly", "day": 15}).status_code == 200
+    assert client.post("/api/transactions", json={"month": "2026-01", "item_id": item["id"], "amount": 3000, "freq": "daily"}).status_code == 400
+    e = client.get("/api/months/2026-01/overview").json()["by_account_entries"][0]
+    assert e["item"] == item["name"] and e["freq"] == "biweekly" and e["day"] == 15 and not e["paid"]
+    assert client.patch(f"/api/transactions/{e['id']}", json={"paid": True}).status_code == 200
+    assert client.get("/api/months/2026-01/overview").json()["by_account_entries"][0]["paid"]
+
+
+def test_repeating_entries_carry_forward_and_delete_from_then_on(client):
+    login(client)
+    key = client.post("/api/accounts", json={"name": "Rainy day", "float": 0}).json()["key"]
+    item = client.get("/api/lookups").json()["items"][0]["id"]
+    post = lambda **k: client.post("/api/transactions", json=dict({"month": "2026-01", "item_id": item, "amount": 4000, "paid_from": key}, **k))
+    assert post(freq="monthly", description="rep").status_code == 200
+    assert post(freq="once", description="single").status_code == 200
+    ent = lambda m: client.get(f"/api/months/{m}/overview").json()["by_account_entries"]
+    assert [e["description"] for e in ent("2026-03")] == ["rep"]          # repeats, the one-off does not
+    assert len(ent("2026-02")) == 1
+    mid = [t for t in client.get("/api/transactions?month=2026-03").json() if t["description"] == "rep"][0]["id"]
+    assert client.delete(f"/api/transactions/{mid}").status_code == 200
+    assert len(ent("2026-02")) == 1 and ent("2026-03") == [] and ent("2026-05") == []

@@ -36,6 +36,7 @@ CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS incomes(month TEXT NOT NULL, name TEXT NOT NULL, amount INTEGER NOT NULL, PRIMARY KEY(month, name));
 CREATE TABLE IF NOT EXISTS debit_paid(month TEXT NOT NULL, debit_id INTEGER NOT NULL, paid_date TEXT, PRIMARY KEY(month, debit_id));
 CREATE TABLE IF NOT EXISTS debit_month(month TEXT NOT NULL, debit_id INTEGER NOT NULL, amount INTEGER NOT NULL, PRIMARY KEY(month, debit_id));
+CREATE TABLE IF NOT EXISTS series_stop(series_id INTEGER PRIMARY KEY, from_month TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS balances(month TEXT NOT NULL, account TEXT NOT NULL, amount INTEGER NOT NULL, PRIMARY KEY(month, account));
 CREATE TABLE IF NOT EXISTS accounts(
   key TEXT PRIMARY KEY, name TEXT NOT NULL, float INTEGER NOT NULL DEFAULT 0, active INTEGER NOT NULL DEFAULT 1, sort INTEGER DEFAULT 0);
@@ -166,6 +167,10 @@ def init(path=None, generic=False):
         addcol("transactions", "raw_line", "TEXT")
         addcol("transactions", "page", "INTEGER")
         addcol("transactions", "paid_from", "TEXT")
+        addcol("transactions", "freq", "TEXT")
+        addcol("transactions", "day", "INTEGER")
+        addcol("transactions", "paid_on", "TEXT")
+        addcol("transactions", "series_id", "INTEGER")
         if generic and not c.execute("SELECT 1 FROM settings WHERE key='generic_v'").fetchone():
             # a sheet made before this rule that nobody has used yet: start it again clean, without anyone else's names or cards
             used = sum(c.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0] for t in ("transactions", "statements", "incomes", "balances", "month_summaries"))

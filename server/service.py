@@ -292,3 +292,40 @@ def import_workbook(c, data, commit=False):
                 c.execute("INSERT INTO bank_debits(name,amount,item_id,account,active) VALUES(?,?,?,?,1)",
                           (row["name"], row["amount"], iid, "Personal" if "solar" in row["name"].lower() else "Joint"))
     return report, sorted(new_items)
+
+
+# ---------------------------------------------------------------- entries that repeat
+def _add_months(m, n):
+    y, mo = int(m[:4]), int(m[5:7])
+    t = y * 12 + (mo - 1) + n
+    return f"{t // 12:04d}-{t % 12 + 1:02d}"
+
+
+def ensure_recurring(c, upto=None):
+    """Hand entries marked weekly, biweekly, semi-monthly, monthly or yearly carry into each later month, up to this
+    month. A copy is made only if the entry exists in the month before and it has not been stopped (deleting an entry stops it from that month on). Yearly ones
+    come back in the same month a year later. Paid ticks do not carry over; edited amounts do."""
+    import time as _t
+    upto = upto or _t.strftime("%Y-%m")
+    first = c.execute("SELECT MIN(month) FROM transactions WHERE source='manual' AND COALESCE(freq,'once')<>'once'").fetchone()[0]
+    if not first or first >= upto:
+        return 0
+    made, m = 0, first
+    while m < upto:
+        m = _add_months(m, 1)
+        # monthly style
+        src = c.execute("""SELECT * FROM transactions WHERE source='manual' AND COALESCE(freq,'once') NOT IN ('once','yearly') AND month=?""",
+                        (_add_months(m, -1),)).fetchall()
+        src += c.execute("""SELECT * FROM transactions WHERE source='manual' AND freq='yearly' AND month=?""", (_add_months(m, -12),)).fetchall()
+        for r in src:
+            sid = r["series_id"] or r["id"]
+            if c.execute("SELECT 1 FROM transactions WHERE series_id=? AND month=?", (sid, m)).fetchone():
+                continue
+            stop = c.execute("SELECT from_month FROM series_stop WHERE series_id=?", (sid,)).fetchone()
+            if stop and stop[0] <= m:
+                continue
+            c.execute("""INSERT INTO transactions(month,txn_date,description,amount,item_id,card_id,kind,source,paid_from,freq,day,series_id)
+                         VALUES(?,?,?,?,?,?, 'purchase','manual',?,?,?,?)""",
+                      (m, m + "-01", r["description"], r["amount"], r["item_id"], r["card_id"], r["paid_from"], r["freq"], r["day"], sid))
+            made += 1
+    return made

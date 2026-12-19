@@ -483,3 +483,11 @@ form[data-act=user-add] .btn{margin-bottom:2px}
 /* v36: editable amounts in Payments due */
 .amtin{width:7.5em;text-align:right;font:inherit;font-weight:600;padding:6px 10px;border-radius:999px;border:1px solid var(--line,#c9c2b2);background:color-mix(in srgb,var(--card,#fff) 70%,transparent);color:inherit}
 .amtin:focus{outline:2px solid color-mix(in srgb,var(--accent,#2f6fd0) 60%,transparent);outline-offset:1px}
+.dayin{width:3.4em;text-align:center;font:inherit;font-size:.85em;padding:1px 6px;margin-left:4px;border-radius:999px;border:1px solid var(--line,#c9c2b2);background:transparent;color:inherit}
+.dayin{height:26px!important;min-height:0!important;width:3.6em!important;padding:0 6px!important;box-sizing:border-box;vertical-align:middle;font-size:.8rem!important}
+
+/* v36: spending rows - buttons line up on every row */
+.tx .cat .pick{flex:1 1 auto;min-width:0;max-width:100%}
+.tx .cat .pick>span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tx .acts{display:flex;gap:8px;justify-content:flex-end;flex:none;min-width:150px}
+@media(min-width:860px){.tx{grid-template-columns:56px minmax(0,1fr) 100px 440px}}
