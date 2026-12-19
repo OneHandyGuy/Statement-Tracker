@@ -261,6 +261,11 @@ def month_overview(c, settings, month):
     for d in c.execute("""SELECT d.id, d.name, d.amount, d.day_of_month, d.account FROM bank_debits d WHERE d.active=1
                           ORDER BY COALESCE(d.day_of_month,99), d.name""").fetchall():
         d = dict(d)
+        d["base_amount"] = d["amount"]
+        ov = c.execute("SELECT amount FROM debit_month WHERE month=? AND debit_id=?", (month, d["id"])).fetchone()
+        if ov:
+            d["amount"] = ov[0]
+        d["changed"] = bool(ov)
         d["account_key"] = _acct(d, keys, ck)
         d["paid"] = d["id"] in paid_debits
         debits.append(d)

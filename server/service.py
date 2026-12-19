@@ -132,7 +132,8 @@ def post_bank_debits(c, month):
             continue
         c.execute("""INSERT INTO transactions(statement_id,month,txn_date,description,amount,card_id,item_id,kind,source)
                      VALUES(NULL,?,?,?,?,?,?, 'purchase','bank')""",
-                  (month, f"{month}-{min(d['day_of_month'] or 1, 28):02d}", d["name"] + " (pre-authorized)", d["amount"], bank, d["item_id"]))
+                  (month, f"{month}-{min(d['day_of_month'] or 1, 28):02d}", d["name"] + " (pre-authorized)",
+                   (c.execute("SELECT amount FROM debit_month WHERE month=? AND debit_id=?", (month, d["id"])).fetchone() or [d["amount"]])[0], bank, d["item_id"]))
         made += 1
     return made
 

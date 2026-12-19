@@ -479,3 +479,7 @@ form[data-act=user-add] .btn{margin-bottom:2px}
 .bannerlogo .bl-word{font-family:"Gelasio",Georgia,"Times New Roman",serif;font-weight:700;letter-spacing:-.01em}
 /* v36: phone wordmark centered */
 @media(max-width:859px){.topbanner{left:0;right:0;text-align:center;pointer-events:none}.topbanner .bannerlogo{display:inline-block}}
+
+/* v36: editable amounts in Payments due */
+.amtin{width:7.5em;text-align:right;font:inherit;font-weight:600;padding:6px 10px;border-radius:999px;border:1px solid var(--line,#c9c2b2);background:color-mix(in srgb,var(--card,#fff) 70%,transparent);color:inherit}
+.amtin:focus{outline:2px solid color-mix(in srgb,var(--accent,#2f6fd0) 60%,transparent);outline-offset:1px}

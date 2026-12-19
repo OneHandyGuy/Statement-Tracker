@@ -621,3 +621,29 @@ def test_new_people_start_clean(client, tmp_path):
     dbm.init(r, generic=True)
     with dbm.tx(r) as c:
         assert "Scotia" in [x[0] for x in c.execute("SELECT name FROM cards")]
+
+
+def test_paid_from_account_totals(client):
+    login(client)
+    key = client.post("/api/accounts", json={"name": "Rainy day", "float": 0}).json()["key"]
+    item = client.get("/api/lookups").json()["items"][0]["id"]
+    r = client.post("/api/transactions", json={"month": "2026-01", "item_id": item, "amount": 12345, "description": "x", "paid_from": key})
+    assert r.status_code == 200
+    o = client.get("/api/months/2026-01/overview").json()
+    assert o["by_account"][0]["total"] == 12345 and o["by_account"][0]["name"] == "Rainy day"
+    assert client.post("/api/transactions", json={"month": "2026-01", "item_id": item, "amount": 5, "paid_from": "nope"}).status_code == 400
+
+
+def test_bank_debit_amount_can_change_for_one_month(client):
+    login(client)
+    d = client.get("/api/bank-debits").json()
+    if not d:
+        return
+    did, usual = d[0]["id"], d[0]["amount"]
+    assert client.put(f"/api/months/2026-01/debits/{did}/amount", json={"amount": usual + 500}).status_code == 200
+    row = [x for x in client.get("/api/months/2026-01/overview").json()["debits"] if x["id"] == did][0]
+    assert row["amount"] == usual + 500 and row["base_amount"] == usual and row["changed"]
+    other = [x for x in client.get("/api/months/2026-02/overview").json()["debits"] if x["id"] == did][0]
+    assert other["amount"] == usual
+    client.put(f"/api/months/2026-01/debits/{did}/amount", json={"amount": None})
+    assert not [x for x in client.get("/api/months/2026-01/overview").json()["debits"] if x["id"] == did][0]["changed"]

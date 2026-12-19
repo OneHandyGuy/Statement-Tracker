@@ -387,6 +387,7 @@ class ManualTxn(BaseModel):
     amount: int
     description: str = ""
     card_id: Optional[int] = None
+    paid_from: Optional[str] = None
 
 
 @app.post("/api/transactions", dependencies=auth)
@@ -400,8 +401,11 @@ def add_manual_txn(body: ManualTxn, c=Depends(conn)):
     if body.amount == 0 or abs(body.amount) > 10**10:
         raise HTTPException(400, "Enter an amount.")
     desc = body.description.strip() or "Entered by hand"
-    c.execute("""INSERT INTO transactions(month,txn_date,description,amount,item_id,card_id,kind,source) VALUES(?,?,?,?,?,?,'purchase','manual')""",
-              (body.month, body.month + "-01", desc[:120], body.amount, body.item_id, body.card_id))
+    pf = body.paid_from or None
+    if pf and not c.execute("SELECT 1 FROM accounts WHERE key=?", (pf,)).fetchone():
+        raise HTTPException(400, "That bank account is not in your list.")
+    c.execute("""INSERT INTO transactions(month,txn_date,description,amount,item_id,card_id,kind,source,paid_from) VALUES(?,?,?,?,?,?,'purchase','manual',?)""",
+              (body.month, body.month + "-01", desc[:120], body.amount, body.item_id, None if pf else body.card_id, pf))
     c.commit()
     return {"ok": True}
 
@@ -980,7 +984,14 @@ def remove_card(cid: int, c=Depends(conn)):
 # ------------------------------------------------------------------ the Home page, month by month
 @app.get("/api/months/{month}/overview", dependencies=auth)
 def month_overview(month: str, c=Depends(conn)):
-    return calc.month_overview(c, db.settings(c), month)
+    o = calc.month_overview(c, db.settings(c), month)
+    o["by_account"] = [dict(r) for r in c.execute(
+        """SELECT a.name AS name, SUM(t.amount) AS total, COUNT(*) AS n FROM transactions t JOIN accounts a ON a.key=t.paid_from
+           WHERE t.month=? AND t.paid_from IS NOT NULL GROUP BY a.key ORDER BY a.sort""", (month,))]
+    o["by_account_entries"] = [dict(r) for r in c.execute(
+        """SELECT t.id, t.description, t.amount, a.name AS account FROM transactions t JOIN accounts a ON a.key=t.paid_from
+           WHERE t.month=? AND t.paid_from IS NOT NULL ORDER BY a.sort, t.id""", (month,))]
+    return o
 
 
 @app.put("/api/months/{month}/balances", dependencies=auth)
@@ -1009,6 +1020,30 @@ def put_debit_paid(month: str, did: int, body: PaidIn, c=Depends(conn)):
         c.execute("DELETE FROM debit_paid WHERE month=? AND debit_id=?", (month, did))
     return {"ok": True}
 
+
+
+class DebitAmt(BaseModel):
+    amount: Optional[int] = None
+
+
+@app.put("/api/months/{month}/debits/{did}/amount", dependencies=auth)
+def put_debit_amount(month: str, did: int, body: DebitAmt, c=Depends(conn)):
+    """This month's amount for a regular bank debit (it can vary a little). Empty goes back to the usual amount."""
+    d = c.execute("SELECT * FROM bank_debits WHERE id=?", (did,)).fetchone()
+    if not d:
+        raise HTTPException(404, "Bank debit not found.")
+    if body.amount is None or body.amount == d["amount"]:
+        c.execute("DELETE FROM debit_month WHERE month=? AND debit_id=?", (month, did))
+        new = d["amount"]
+    else:
+        if body.amount <= 0 or body.amount > 10**10:
+            raise HTTPException(400, "Enter an amount.")
+        c.execute("INSERT OR REPLACE INTO debit_month(month,debit_id,amount) VALUES(?,?,?)", (month, did, body.amount))
+        new = body.amount
+    if d["item_id"]:   # already recorded for this month? keep the spending list in step
+        c.execute("UPDATE transactions SET amount=? WHERE month=? AND item_id=? AND source='bank' AND description=?",
+                  (new, month, d["item_id"], d["name"] + " (pre-authorized)"))
+    return {"ok": True}
 
 
 @app.get("/healthz")
