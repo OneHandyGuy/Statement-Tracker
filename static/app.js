@@ -371,6 +371,7 @@ async function viewHome(arg) {
   const [d, msAll] = await Promise.all([api('/api/dashboard'), api('/api/months')]);
   HOMEDATA = d;
   ST = await api('/api/settings');
+  if (!L || !L.accounts || !L.accounts.length) await loadLookups();   // bank accounts for the Paid from lists
   const e = d.emergency;
   const all = msAll.slice().reverse();                          // newest first
   if (arg && arg !== 'none' && all.findIndex(x => x.month === arg) >= 12) SHOWALL = true;
@@ -428,7 +429,7 @@ async function upload(files) {
   $('#busy').textContent = 'Reading statements…';
   try {
     const r = await api('/api/import/parse', {method: 'POST', body: fd});
-    L = {sections: r.sections, items: r.items, cards: r.cards};
+    L = {...L, sections: r.sections, items: r.items, cards: r.cards, accounts: r.accounts || (L && L.accounts) || []};
     IMP = r.results.map(x => { if (x.transactions) x.transactions.forEach(t => t._orig = t.item_id); return x; });
     $('#busy').textContent = '';
     renderImp();
