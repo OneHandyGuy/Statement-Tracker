@@ -729,3 +729,35 @@ def test_current_month_is_always_listed(client):
     months = [m["month"] for m in client.get("/api/months").json()]
     assert service.current_month() in months
     assert client.get(f"/api/months/{service.current_month()}/overview").status_code == 200
+
+
+def test_bills_csv_sets_debit_amount_and_adds_entries(client):
+    login(client)
+    items = client.get("/api/lookups").json()["items"]
+    gas = [i for i in items if i["name"] == "Gas"] or items
+    item_id = gas[0]["id"]
+    did = client.post("/api/bank-debits", json={"name": "Shared Value Energy", "amount": 10000, "account": "Bank Account", "item_id": item_id}).json()["id"]
+    name = gas[0]["name"]
+    csv = ("date,biller,amount,category\n"
+           "2026-12-17,Shared Value Energy - gas bill,129.72,\n"
+           f"2026-12-05,Telus,\"$1,104.50\",{name}\n"
+           "2026-12-06,Mystery Co,10.00,\n")
+    r = client.post("/api/import/bills", files={"file": ("b.csv", csv, "text/csv")}).json()
+    acts = [(x["action"], x["ok"]) for x in r["report"]]
+    assert acts == [("debit", True), ("entry", True), (None, False)]
+    assert client.post("/api/import/bills?commit=true", files={"file": ("b.csv", csv, "text/csv")}).status_code == 400
+    good = "\n".join(csv.splitlines()[:3]) + "\n"
+    assert client.post("/api/import/bills?commit=true", files={"file": ("b.csv", good, "text/csv")}).json()["committed"]
+    tx = client.get("/api/transactions?month=2026-12").json()
+    assert any(t["source"] == "manual" and t["amount"] == 110450 and t["description"] == "Telus" for t in tx)
+    again = client.post("/api/import/bills", files={"file": ("b.csv", good, "text/csv")}).json()["report"]
+    assert again[1]["action"] == "skip"
+    from server import db
+    with db.tx() as c:
+        assert c.execute("SELECT amount FROM debit_month WHERE month='2026-12' AND debit_id=?", (did,)).fetchone()[0] == 12972
+
+
+def test_bills_csv_needs_the_basic_columns(client):
+    login(client)
+    r = client.post("/api/import/bills", files={"file": ("b.csv", "when,who\n1,2\n", "text/csv")})
+    assert r.status_code == 400

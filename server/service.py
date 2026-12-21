@@ -376,3 +376,110 @@ def ensure_recurring(c, upto=None):
                           (m, d, r["description"], r["amount"], r["item_id"], r["card_id"], r["paid_from"], r["freq"], r["day"], sid, r["anchor"]))
                 made += 1
     return made
+
+
+# ---------------------------------------------------------------- bills from a simple file
+BILL_COLS = {"date": ("date", "bill date", "due date", "paid"), "name": ("biller", "name", "company", "payee", "description", "vendor"),
+             "amount": ("amount", "total", "amount due"), "category": ("category", "item"), "account": ("account", "paid from", "bank account")}
+
+
+def _bill_amount(v):
+    t = re.sub(r"[$,\s]", "", str(v or ""))
+    try:
+        return round(float(t) * 100)
+    except ValueError:
+        return None
+
+
+def read_bills_csv(text):
+    """Rows from a CSV with columns like date, biller, amount and, if you like, category and account."""
+    import csv
+    import io
+    rows = list(csv.reader(io.StringIO(text.lstrip("\ufeff"))))
+    rows = [r for r in rows if any(x.strip() for x in r)]
+    if not rows:
+        raise ValueError("That file is empty.")
+    head = [h.strip().lower() for h in rows[0]]
+    col = {}
+    for key, names in BILL_COLS.items():
+        for i, h in enumerate(head):
+            if h in names and key not in col:
+                col[key] = i
+    missing = [k for k in ("date", "name", "amount") if k not in col]
+    if missing:
+        raise ValueError("The first row needs the columns date, biller and amount.")
+    out = []
+    for n, r in enumerate(rows[1:], start=2):
+        g = lambda k: (r[col[k]].strip() if k in col and col[k] < len(r) else "")
+        out.append(dict(line=n, date=g("date"), name=g("name"), amount=g("amount"), category=g("category"), account=g("account")))
+    return out
+
+
+def _find_item(c, name):
+    if not name:
+        return None
+    sec, _, it = name.rpartition("/")
+    if sec:
+        r = c.execute("""SELECT i.id FROM items i JOIN sections s ON s.id=i.section_id
+                         WHERE lower(s.name)=lower(?) AND lower(i.name)=lower(?)""", (sec.strip(), it.strip())).fetchone()
+    else:
+        r = c.execute("SELECT id FROM items WHERE lower(name)=lower(?) ORDER BY id", (name.strip(),)).fetchone()
+    return r[0] if r else None
+
+
+def import_bills(c, rows, commit=False):
+    """Each bill either sets this month's amount for a regular bank debit with the same name, or becomes a one-time entry
+    (the same as one typed in with "Add an entry"). A bill already entered with the same date, name and amount is skipped."""
+    debits = c.execute("SELECT * FROM bank_debits WHERE active=1").fetchall()
+    accounts = {a["key"]: a["key"] for a in c.execute("SELECT key FROM accounts").fetchall()}
+    accounts.update({a["name"].lower(): a["key"] for a in c.execute("SELECT key, name FROM accounts").fetchall()})
+    rules = load_rules(c)
+    report = []
+    for r in rows:
+        res = dict(line=r["line"], date=r["date"], name=r["name"], amount=None, action=None, detail="", ok=False)
+        report.append(res)
+        try:
+            d = date.fromisoformat(r["date"])
+        except ValueError:
+            res["detail"] = "The date should look like 2026-12-17."; continue
+        amt = _bill_amount(r["amount"])
+        if not amt or amt <= 0 or amt > 10**10:
+            res["detail"] = "Enter an amount, like 129.72."; continue
+        if not r["name"]:
+            res["detail"] = "Add who the bill is from."; continue
+        res["amount"] = amt
+        month = d.isoformat()[:7]
+        low = r["name"].lower()
+        deb = next((x for x in debits if x["name"].lower() in low or low in x["name"].lower()), None)
+        if deb:
+            res.update(action="debit", ok=True, detail=f"Sets this month's amount for your bank debit \"{deb['name']}\".")
+            if commit:
+                if amt == deb["amount"]:
+                    c.execute("DELETE FROM debit_month WHERE month=? AND debit_id=?", (month, deb["id"]))
+                else:
+                    c.execute("INSERT OR REPLACE INTO debit_month(month,debit_id,amount) VALUES(?,?,?)", (month, deb["id"], amt))
+                if deb["item_id"]:
+                    c.execute("UPDATE transactions SET amount=? WHERE month=? AND item_id=? AND source='bank' AND description=?",
+                              (amt, month, deb["item_id"], deb["name"] + " (pre-authorized)"))
+            continue
+        item = _find_item(c, r["category"]) or suggest_item(rules, r["name"], amt)
+        if not item:
+            res["detail"] = ("No category called \"" + r["category"] + "\"." if r["category"] else
+                             "Add a category column (for example Utilities/Gas) so I know where it goes."); continue
+        acct = None
+        if r["account"]:
+            acct = accounts.get(r["account"]) or accounts.get(r["account"].lower())
+            if not acct:
+                res["detail"] = f"No bank account called \"{r['account']}\"."; continue
+        desc = r["name"][:120]
+        if c.execute("""SELECT 1 FROM transactions WHERE source='manual' AND txn_date=? AND lower(description)=lower(?) AND amount=?""",
+                     (d.isoformat(), desc, amt)).fetchone():
+            res.update(action="skip", ok=True, detail="Already entered."); continue
+        iname = c.execute("SELECT name FROM items WHERE id=?", (item,)).fetchone()[0]
+        res.update(action="entry", ok=True, detail=f"Adds an entry under {iname}.")
+        if commit:
+            cur = c.execute("""INSERT INTO transactions(month,txn_date,description,amount,item_id,card_id,kind,source,paid_from,freq,day,anchor,series_id)
+                               VALUES(?,?,?,?,?,NULL,'purchase','manual',?,'once',NULL,?,NULL)""",
+                            (month, d.isoformat(), desc, amt, item, acct, d.isoformat()))
+            c.execute("UPDATE transactions SET series_id=id WHERE id=?", (cur.lastrowid,))
+    return report

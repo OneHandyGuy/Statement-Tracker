@@ -627,6 +627,8 @@ async function viewSetup() {
 
   const data = `<div class="card"><h2>Load history from your spreadsheet</h2><p class="muted small">Pick your monthly workbook (the one with a tab per month). Tabs like "November 2026" are read, and nothing is saved until you confirm.</p>
    <div class="row"><input type="file" id="wb" accept=".xlsx"><button class="btn" data-act="wb-preview">Preview</button></div><div id="wbout"></div></div>
+   <div class="card"><h2>Import bills</h2><p class="muted small">For bills that come by email and are not on a card statement, such as gas, power or the phone. Pick a CSV with the columns date, biller and amount, and if you like category (for example Utilities/Gas) and account. A bill named like one of your bank debits sets that month's amount for it; anything else is added as a one-time entry. Nothing is saved until you confirm.</p>
+   <div class="row"><input type="file" id="bills" accept=".csv,text/csv"><button class="btn" data-act="bills-preview">Preview</button></div><div id="billsout"></div></div>
   <div class="card"><h2>Your data</h2>
    <p class="small muted">The backup holds everything you have entered: statements, categories, rules, incomes, balances and settings. Keep it somewhere private, and download a fresh one every month or two. Moving to a new Docker container? Start it, sign in, and restore the file here.</p>
    <div class="row"><a class="btn primary" href="/api/backup" download>Download a backup</a><a class="btn" href="/api/export.csv" download>Download transactions (CSV)</a><button class="btn" data-act="logout">Sign out</button></div>
@@ -736,6 +738,8 @@ document.addEventListener('click', async e => {
     else if (a === 'rule-del') { await api('/api/rules/' + b.closest('[data-rule]').dataset.rule, {method: 'DELETE'}); viewSetup(); }
     else if (a === 'wb-preview') await workbook(false);
     else if (a === 'wb-commit') await workbook(true);
+    else if (a === 'bills-preview') await bills(false);
+    else if (a === 'bills-commit') await bills(true);
     else if (a === 'user-menu') { const m = $('#umenu'); m.hidden = !m.hidden; b.setAttribute('aria-expanded', String(!m.hidden)); }
     else if (a === 'logout') { await api('/api/logout', {method: 'POST'}); showLogin(); }
   } catch (err) { toast(err.message); }
@@ -777,6 +781,17 @@ async function workbook(commit) {
   $('#wbout').innerHTML = `<div class="tbl-wrap"><table><thead><tr><th>Tab</th><th class="r">Rows</th><th class="r">Spending</th><th class="r">Unused</th><th>Checks</th></tr></thead><tbody>${r.report.map(x => `<tr><td>${esc(x.sheet)}</td><td class="r">${x.rows}</td><td class="r num">${money(x.spending)}</td><td class="r num">${x.unused === null ? '' : money(x.unused)}</td><td>${x.warnings.length ? x.warnings.map(w => `<div class="small">${esc(w)}</div>`).join('') : '<span class="mark ok">✓</span> matches your sheet totals'}</td></tr>`).join('')}</tbody></table></div>
    ${commit ? `<div class="note good">Imported ${r.report.length} months.${r.new_items.length ? ' New categories: ' + esc(r.new_items.join(', ')) + '.' : ''} Your bank debits were set from the latest month.</div>` :
    `<div class="note">${warn ? 'Some tabs have differences from their own totals. Look at them before importing.' : 'Every section total matches your sheet.'} Importing replaces any figures you loaded from a spreadsheet before. Statements you imported are kept.</div><button class="btn primary" data-act="wb-commit">Import these months</button>`}`;
+}
+async function bills(commit) {
+  const f = $('#bills').files[0]; if (!f) throw new Error('Choose your bills file first.');
+  const fd = new FormData(); fd.append('file', f);
+  const r = await api('/api/import/bills' + (commit ? '?commit=true' : ''), {method: 'POST', body: fd});
+  const bad = r.report.filter(x => !x.ok).length;
+  const word = {debit: 'Bank debit', entry: 'New entry', skip: 'Skipped'};
+  $('#billsout').innerHTML = `<div class="tbl-wrap"><table><thead><tr><th>Date</th><th>Biller</th><th class="r">Amount</th><th>What happens</th></tr></thead><tbody>${r.report.map(x => `<tr><td class="num">${esc(x.date)}</td><td>${esc(x.name)}</td><td class="r num">${x.amount === null ? '' : money(x.amount)}</td><td>${x.ok ? '<span class="mark ok">✓</span> ' + esc(word[x.action] || '') + ': ' : '<strong>Line ' + x.line + ':</strong> '}<span class="small">${esc(x.detail)}</span></td></tr>`).join('')}</tbody></table></div>
+   ${commit ? `<div class="note good">Saved ${r.report.filter(x => x.action !== 'skip').length} bills.</div>` :
+   bad ? `<div class="note">${bad} line${bad > 1 ? 's need' : ' needs'} fixing in the file before it can be saved.</div>` :
+   `<div class="note">Everything looks right.</div><button class="btn primary" data-act="bills-commit">Save these bills</button>`}`;
 }
 start();
 

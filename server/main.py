@@ -298,6 +298,27 @@ def import_commit(body: CommitIn, request: Request, c=Depends(conn)):
     return dict(statement_id=sid, replaced_spreadsheet_rows=removed, new_rules=n)
 
 
+@app.post("/api/import/bills", dependencies=auth)
+async def import_bills(file: UploadFile = File(...), commit: bool = Query(False), c=Depends(conn)):
+    """Bills from a simple CSV (date, biller, amount, and optionally category and account). Nothing is saved until commit."""
+    data = await file.read(MAX_UPLOAD + 1)
+    if len(data) > MAX_UPLOAD:
+        raise HTTPException(400, "That file is too large.")
+    try:
+        rows = service.read_bills_csv(data.decode("utf-8-sig", errors="replace"))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    if len(rows) > 500:
+        raise HTTPException(400, "Upload 500 bills or fewer at a time.")
+    report = service.import_bills(c, rows, commit=False)
+    if commit:
+        if not all(r["ok"] for r in report):
+            raise HTTPException(400, "Fix the lines marked in the preview first.")
+        report = service.import_bills(c, rows, commit=True)
+        c.commit()
+    return dict(report=report, committed=commit)
+
+
 @app.post("/api/import/workbook", dependencies=auth)
 async def import_workbook(file: UploadFile = File(...), commit: bool = Query(False), c=Depends(conn)):
     data = await file.read(MAX_UPLOAD * 2 + 1)
