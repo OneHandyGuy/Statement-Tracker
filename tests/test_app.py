@@ -706,6 +706,21 @@ def test_biweekly_entry_has_a_line_for_every_pay_date(client):
     assert dates("2026-05") == ["2026-05-01", "2026-05-16"]
 
 
+def test_repeating_entries_fill_a_later_month_that_already_has_data(client):
+    login(client)
+    key = client.post("/api/accounts", json={"name": "Rainy day", "float": 0}).json()["key"]
+    item = client.get("/api/lookups").json()["items"][0]["id"]
+    from server import service
+    now = service.current_month()
+    nxt = service._add_months(now, 1)
+    client.post("/api/transactions", json={"month": now, "item_id": item, "amount": 66100, "paid_from": key, "freq": "biweekly", "start": now + "-01"})
+    rec = lambda m: [t for t in client.get(f"/api/transactions?month={m}").json() if t["freq"] == "biweekly"]
+    assert rec(nxt) == []                                     # nothing in next month yet, so it isn't filled ahead of time
+    client.post("/api/transactions", json={"month": nxt, "item_id": item, "amount": 500, "paid_from": key})
+    assert len(rec(nxt)) >= 2                                 # next month now has data, so the mortgage shows up there right away
+    assert rec(service._add_months(now, 2)) == []
+
+
 def test_edit_paid_from(client):
     login(client)
     key = client.post("/api/accounts", json={"name": "Rainy day", "float": 0}).json()["key"]

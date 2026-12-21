@@ -348,9 +348,13 @@ def pay_dates(freq, anchor, month):
 
 def ensure_recurring(c, upto=None):
     """Hand entries marked weekly, biweekly, semi-monthly, monthly or yearly carry into each later month, up to this
-    month, one line per payment date. It carries on only from a month where the entry exists and has not been stopped
+    month (or the latest month that already has a statement or other entry in it), one line per payment date. It carries on only from a month where the entry exists and has not been stopped
     (deleting an entry stops it from then on). Paid ticks do not carry over; edited amounts do."""
     upto = upto or current_month()
+    # A later month that already has something in it (a statement that closes next month, a one-time entry) is filled in too
+    later = c.execute("SELECT MAX(month) FROM transactions WHERE NOT (source='manual' AND COALESCE(freq,'once')<>'once')").fetchone()[0]
+    if later and later > upto:
+        upto = later
     first = c.execute("SELECT MIN(month) FROM transactions WHERE source='manual' AND COALESCE(freq,'once')<>'once'").fetchone()[0]
     if not first or first >= upto:
         return 0
