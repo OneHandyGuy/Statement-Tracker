@@ -604,7 +604,7 @@ def delete_stmt(sid: int, c=Depends(conn)):
 @app.put("/api/months/{month}/income", dependencies=auth)
 def put_income(month: str, body: dict, c=Depends(conn)):
     for who in list(body):
-        if who not in ("Kirk", "Steph", "Dividends", "Other") and not (who.startswith("ET:") and 0 < len(who) <= 43):
+        if who not in ("Kirk", "Steph", "Dividends", "Other", "Refunds") and not (who.startswith("ET:") and 0 < len(who) <= 43):
             continue
         v = body[who]
         if v in (None, ""):

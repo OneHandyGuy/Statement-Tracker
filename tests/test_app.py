@@ -307,6 +307,18 @@ def test_income_can_be_split_into_pay_and_dividends(client):
     assert d["figures"]["income"] == 153500
 
 
+def test_refunds_and_reimbursements_count_as_income(client):
+    login(client)
+    s = parse_sample(client, "scotia_sample.txt")
+    client.post("/api/import/commit", json={"statement": s})
+    client.put("/api/months/2026-01/income", json={"Kirk": 100000, "Refunds": 45000})
+    d = client.get("/api/months/2026-01").json()
+    assert d["incomes"] == {"Kirk": 100000, "Refunds": 45000}
+    assert d["figures"]["income"] == 145000
+    client.put("/api/months/2026-01/income", json={"Refunds": None})
+    assert "Refunds" not in client.get("/api/months/2026-01").json()["incomes"]
+
+
 def test_emergency_savings_is_the_total_of_three_accounts(client):
     login(client)
     s = parse_sample(client, "scotia_sample.txt")

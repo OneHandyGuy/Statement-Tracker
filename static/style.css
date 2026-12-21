@@ -411,6 +411,17 @@ body{background-image:
 .rowline .field.sm{flex:0 1 130px}
 .rowline.new{border-bottom:0;background:color-mix(in srgb,var(--brand) 5%,transparent);border-radius:18px;padding:12px;margin-top:8px}
 .txedit input{width:100%}
+/* Editing an entry: the form uses the whole row, fields side by side with labels, instead of a tall stack in the note column */
+.tx.editing .desc{grid-column:2/-1}
+.tx.editing .amt{display:none}
+.tx.editing .cat{grid-column:2/-1;justify-content:flex-end}
+.tx.editing .cat::before{content:'Category';font-size:.8rem;color:var(--muted)}
+.txedit{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px 12px;align-items:end;padding:4px 0 6px}
+.txedit .field label{font-size:.8rem;color:var(--muted);margin-bottom:3px}
+.txedit .field input,.txedit .field select,.txedit .mi{width:100%;min-height:40px}
+.txedit .f-note{grid-column:span 2}
+.txedit .f-save .btn{min-height:40px;width:100%}
+@media(max-width:520px){.txedit{grid-template-columns:1fr 1fr}.txedit .f-note{grid-column:1/-1}}
 .incrow .btn.sm{min-height:42px!important;height:42px;padding-top:0!important;padding-bottom:0!important;align-self:flex-end}
 .rowline .field input:not([type=checkbox]),.rowline .field select{min-height:40px}
 .rowline .field.sm{flex:0 1 190px}.rowline .field select{text-overflow:ellipsis}
