@@ -46,7 +46,7 @@ CREATE TABLE IF NOT EXISTS month_summaries(
 
 SECTIONS = [  # name, bucket
     ("House", "needs"), ("Utilities", "needs"), ("Groceries", "needs"), ("Restaurant", "wants"),
-    ("Vehicle", "needs"), ("Insurance", "wants"), ("Health", "needs"), ("Savings", "savings"), ("Subscription", "wants"),
+    ("Vehicle", "needs"), ("Insurance", "needs"), ("Health", "needs"), ("Savings", "savings"), ("Subscription", "wants"),
     ("Cats", "needs"), ("Miscellaneous", "wants"), ("Money Back", "moneyback"), ("Adjustments", "wants")]
 
 ITEMS = {
@@ -70,7 +70,7 @@ ITEMS = {
 }
 # A new person's sheet starts generic: no one else's names, cards, e-transfer people or personal categories and rules.
 GENERIC_SECTIONS = [("House", "needs"), ("Utilities", "needs"), ("Groceries", "needs"), ("Restaurant", "wants"), ("Vehicle", "needs"),
-                    ("Insurance", "wants"), ("Health", "needs"), ("Savings", "savings"), ("Subscription", "wants"), ("Pets", "needs"),
+                    ("Insurance", "needs"), ("Health", "needs"), ("Savings", "savings"), ("Subscription", "wants"), ("Pets", "needs"),
                     ("Miscellaneous", "wants"), ("Money Back", "moneyback"), ("Adjustments", "wants")]
 GENERIC_ITEMS = {
     "House": ["Mortgage or rent", "Home repairs"],
@@ -219,6 +219,10 @@ def init(path=None, generic=False):
         if not c.execute("SELECT 1 FROM settings WHERE key='schema_v'").fetchone():
             c.execute("UPDATE items SET offsets='none' WHERE name IN ('Angela','Colleen') AND offsets='needs'")
             c.execute("INSERT INTO settings(key,value) VALUES('schema_v','2')")
+        # Version 47: insurance is a need, not a want.
+        if not c.execute("SELECT 1 FROM settings WHERE key='insurance_needs'").fetchone():
+            c.execute("UPDATE sections SET bucket='needs' WHERE name='Insurance' AND bucket='wants'")
+            c.execute("INSERT INTO settings(key,value) VALUES('insurance_needs','1')")
         from . import merchants
         c.execute("UPDATE OR IGNORE bank_debits SET name='Achievement Notes Loan' WHERE lower(name) LIKE '%achievement%notes%loan%' AND name<>'Achievement Notes Loan'")
         c.execute("UPDATE OR IGNORE items SET name='Achievement Notes Loan' WHERE lower(name) LIKE '%achievement%notes%loan%' AND name<>'Achievement Notes Loan'")

@@ -632,10 +632,10 @@ def add_section(body: SectionIn, c=Depends(conn)):
     if body.bucket not in ("needs", "wants", "savings", "moneyback", "none"):
         raise HTTPException(400, "Bucket must be needs, wants, savings, moneyback or none.")
     try:
-        c.execute("INSERT INTO sections(name,bucket,sort) VALUES(?,?,(SELECT COALESCE(MAX(sort),0)+1 FROM sections))", (body.name.strip(), body.bucket))
+        cur = c.execute("INSERT INTO sections(name,bucket,sort) VALUES(?,?,(SELECT COALESCE(MAX(sort),0)+1 FROM sections))", (body.name.strip(), body.bucket))
     except Exception:
         raise HTTPException(400, "A section with that name already exists.")
-    return {"ok": True}
+    return {"ok": True, "id": cur.lastrowid}
 
 
 @app.patch("/api/sections/{sid}", dependencies=auth)

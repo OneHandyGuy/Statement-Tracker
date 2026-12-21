@@ -402,6 +402,25 @@ def _gen_amount(tok):
     return -v if neg else v
 
 
+_AMT_RE = re.compile(_AMT)
+
+
+def _txn_part(line):
+    """Some statements (TD's, for one) print a summary box beside the transactions, so one text line can read
+    "NOV 18  NOV 19  AMAZON.CA  $64.99   Purchases & Debits  $1,058.29". Keep only the transaction: the line up to
+    the first amount that reads as a whole transaction line, so the box's figures never land on a purchase."""
+    for a in _AMT_RE.finditer(line):
+        rest = line[a.end():]
+        if not rest.strip():
+            break
+        if re.match(r"\s{2,}\S", rest):
+            head = line[:a.end()]
+            m = GEN_TXN.match(head)
+            if m and re.search(r"[A-Za-z]", m[3]):
+                return head
+    return line
+
+
 def parse_generic(text):
     """Best-effort reader for a statement layout the app doesn't know. It reads dated lines that end in an amount, then
     checks them against the statement's own balances. The result is always flagged `generic` so the review screen can say so."""
@@ -426,6 +445,7 @@ def parse_generic(text):
 
     txns, last = [], None
     for line in text.splitlines():
+        line = _txn_part(line)
         if GEN_SKIP.search(line):
             last = None; continue
         m = GEN_TXN.match(line)
@@ -455,12 +475,16 @@ def parse_generic(text):
     def money_after(label_pat):
         mm = re.search("(?:" + label_pat + r")[^\d$\n-]{0,60}(-?\$?\s?-?[\d,]*\d\.\d{2})", text, re.I)
         return _gen_amount(mm.group(1)) if mm else None
-    prev = money_after(r"(?:previous|opening|last statement|prior)\s+(?:statement\s+)?balance")
-    new = money_after(r"(?:new|closing|ending|statement)\s+balance|total\s+(?:new\s+)?balance|balance\s+(?:owing|due)")
+    prev = money_after(r"(?:previous|opening|last statement|prior)\s+(?:statement\s+|total\s+)?balance")
+    if prev is None:       # BMO: "Previous total balance, Nov. 12, 2026   $1,402.18"
+        pm = re.search(rf"(?:previous|opening|prior)\s+(?:statement\s+|total\s+)?balance,?\s*(?:as of\s+)?{_DATE}\s+(-?\$?\s?[\d,]*\d\.\d{{2}})", text, re.I)
+        prev = _gen_amount(pm[1]) if pm else None
+    new = next((v for v in (money_after(r"\bnew\s+balance"), money_after(r"(?:closing|ending|(?<!previous )statement)\s+balance|total\s+(?:new\s+)?balance|balance\s+(?:owing|due)")) if v is not None), None)
     if prev is not None:
         prev = abs(prev) if prev is not None else None
     minpay = money_after(r"minimum\s+payment(?:\s+due)?")
-    dm = re.search(rf"(?:payment due(?: date)?|due date|pay (?:this amount )?by|due by)[^\d\n]{{0,70}}({_DATE})", text, re.I)
+    dm = (re.search(rf"(?:payment due(?: date)?|due date|pay (?:this amount )?by|due by)[^\d\n]{{0,70}}({_DATE})", text, re.I)
+          or re.search(rf"due date:?\s*-?\$?[\d,]+\.\d{{2}}\s+(?:by|on)\s+({_DATE})", text, re.I))
     due = _gen_date(dm[1], end.year) if dm else None
     if due and due < end:
         due = _gen_date(dm[1], end.year + 1) if not re.search(r"\d{4}", dm[1]) else due
@@ -495,7 +519,18 @@ def parse_generic(text):
         checks.append(dict(name="I couldn't find the statement's balances, so these lines are NOT verified", expected=1, actual=0))
     for c in checks:
         c["ok"] = c["expected"] == c["actual"]
-    if prev is None and new is not None:
+    # A "Total  $debits  $credits" line (TD's online activity page prints one) checks every line on its own.
+    tot = re.search(r"^\s*Total\s+(\$[\d,]+\.\d{2})\s+(\$[\d,]+\.\d{2})\s*$", text, re.I | re.M)
+    totals_ok = False
+    if tot:
+        exp_ch, exp_cr = _gen_amount(tot[1]), _gen_amount(tot[2])
+        totals_ok = (exp_ch, exp_cr) == (charges, credits)
+        checks.append(dict(name="Every charge adds up to the statement's total debits", expected=exp_ch, actual=charges, ok=exp_ch == charges))
+        checks.append(dict(name="Every credit adds up to the statement's total credits", expected=exp_cr, actual=credits, ok=exp_cr == credits))
+    if prev is None and new is not None and totals_ok:
+        prev = new - charges + credits         # the lines are verified, so the opening balance follows from them
+        checks[0] = dict(name="Opening balance (worked out) + the lines I read = new balance", expected=new, actual=new, ok=True)
+    elif prev is None and new is not None:
         checks[0]["ok"] = False
         checks[0]["expected"], checks[0]["actual"] = new, charges - credits
     return dict(issuer=issuer, account_last4=acct, period_start=start.isoformat(), period_end=end.isoformat(),

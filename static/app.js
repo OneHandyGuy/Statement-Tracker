@@ -94,7 +94,9 @@ function pickCategory(currentId, hint, prefill) {
       <div class="plist" id="plist"></div>
       <div class="newbox"><strong class="small">Not there? Add a new category</strong>
         <div class="row" style="margin-top:6px"><input id="pnew" placeholder="Name, e.g. Car Wash" aria-label="New category name" style="flex:1;min-width:140px">
-        <select id="psec" aria-label="Section for the new category">${secOpts}</select></div>
+        <select id="psec" aria-label="Section for the new category">${secOpts}<option value="new">+ New section…</option></select></div>
+        <div class="row" id="pnewsec" hidden style="margin-top:6px"><input id="psecname" placeholder="New section name, e.g. Pets" aria-label="New section name" style="flex:1;min-width:140px">
+        <select id="psecbucket" aria-label="Type of the new section"><option value="needs">Needs</option><option value="wants" selected>Wants</option><option value="savings">Savings</option></select></div>
         <div class="row between" style="margin-top:8px"><span id="perr" class="err small"></span><button class="btn primary sm" id="padd">Add and use</button></div></div>
       <div class="row" style="justify-content:flex-end;margin-top:8px"><button class="btn sm" id="pcancel">Cancel</button></div>`;
     document.body.appendChild(dlg);
@@ -103,7 +105,9 @@ function pickCategory(currentId, hint, prefill) {
     let typedNew = false;
     const last = (() => { try { return localStorage.getItem('lastSection'); } catch (e) { return null; } })();
     const misc = L.sections.find(x => x.name === 'Miscellaneous');
-    dlg.querySelector('#psec').value = last && L.sections.some(x => String(x.id) === last) ? last : (misc ? misc.id : L.sections[0].id);
+    const psec = dlg.querySelector('#psec'), newSec = dlg.querySelector('#pnewsec'), secName = dlg.querySelector('#psecname');
+    psec.value = last && L.sections.some(x => String(x.id) === last) ? last : (misc ? misc.id : L.sections[0].id);
+    psec.addEventListener('change', () => { newSec.hidden = psec.value !== 'new'; if (!newSec.hidden) secName.focus(); });
     const draw = () => {
       const t = q.value.trim().toLowerCase(); let h = '';
       for (const sec of L.sections) {
@@ -119,11 +123,24 @@ function pickCategory(currentId, hint, prefill) {
     dlg.querySelector('#pcancel').addEventListener('click', () => fin(null));
     dlg.addEventListener('cancel', e => { e.preventDefault(); fin(null); });
     dlg.querySelector('#padd').addEventListener('click', async () => {
-      const name = nn.value.trim(), sid = +dlg.querySelector('#psec').value;
+      const name = nn.value.trim(); let sid = +psec.value;
       if (!name) { dlg.querySelector('#perr').textContent = 'Type a name first.'; return; }
+      if (psec.value === 'new' && !secName.value.trim()) { dlg.querySelector('#perr').textContent = 'Type a name for the new section.'; secName.focus(); return; }
       const dup = L.items.find(i => i.section_id === sid && i.name.toLowerCase() === name.toLowerCase());
       if (dup) return fin(dup.id);
       try {
+        if (psec.value === 'new') {
+          const sn = secName.value.trim(), have = L.sections.find(x => x.name.toLowerCase() === sn.toLowerCase());
+          if (have) sid = have.id;
+          else {
+            sid = (await api('/api/sections', {json: {name: sn, bucket: dlg.querySelector('#psecbucket').value}})).id;
+            const fresh = await api('/api/lookups'); L.sections = fresh.sections; L.items = fresh.items;
+            psec.querySelector('option[value=new]').insertAdjacentHTML('beforebegin', `<option value="${sid}">${esc(sn)}</option>`);
+          }
+          psec.value = sid; newSec.hidden = true;
+          const dup2 = L.items.find(i => i.section_id === sid && i.name.toLowerCase() === name.toLowerCase());
+          if (dup2) { try { localStorage.setItem('lastSection', String(sid)); } catch (e) {} return fin(dup2.id); }
+        }
         const r = await api('/api/items', {json: {section_id: sid, name}});
         try { localStorage.setItem('lastSection', String(sid)); } catch (e) {}
         const fresh = await api('/api/lookups'); L.sections = fresh.sections; L.items = fresh.items;

@@ -55,12 +55,14 @@ MERCHANTS = [
 
 # (word pattern, section, item): only a guess, applied when no rule matches.
 KEYWORDS = [
+    (r"INSURANCE|ASSURANCE|\bINSUR\b|\bINS\b\.?|BLUE CROSS|WAWANESA|BELAIR|AVIVA|CO-?OPERATORS|INTACT INS", "Insurance", "Other Insurance"),
     (r"\bVET\b|\bVETS\b|ANIMAL\s+(HOSP|CLINIC)|VETERINAR", "Cats", "Vet"),
     (r"COFFEE|CAFE\b|CAFÉ|BAKERY|PIZZA|SUSHI|BURGER|DONAIR|BUBBLE TEA|\bDELI\b|NOODLE|TACO|WINGS|BBQ|BISTRO|KITCHEN|GRILL|DINER|POUTINE|SANDWICH|GELATO|DONUT|\bBAGEL", "Restaurant", "Take-Out"),
     (r"\bPUB\b|STEAKHOUSE|BREWING|BREWERY|TAPROOM|TAVERN", "Restaurant", "Restaurant"),
     (r"GAS BAR|\bGAS\b|FUEL|PETRO", "Vehicle", "Fuel"),
     (r"PARKING|\bPARK\b.*STALL", "Vehicle", "Parking"),
-    (r"PHARMA|DRUG|CLINIC|MEDICAL|\bDENTAL|PHYSIO|CHIRO|OPTOMET", "Health", "Pharmacy"),
+    (r"PHARMA|DRUG", "Health", "Pharmacy"),
+    (r"CLINIC|MEDICAL|MEDICENTRE|HOSPITAL|DOCTOR|\bDENTAL|DENTIST|ORTHODONT|PHYSIO|CHIRO|OPTOMET|MASSAGE|OSTEO|THERAP|DYNALIFE|HEALTH", "Health", "Medical"),
     (r"TICKET|CONCERT|THEATRE|THEATER|ARENA|STADIUM", "Miscellaneous", "Tickets"),
     (r"STREAM|SUBSCRIPTION|MEMBERSHIP FEE|\+ ?PLUS\b", "Subscription", "Other subscription"),
 ]

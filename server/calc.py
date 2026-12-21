@@ -131,8 +131,12 @@ def averages(c, settings):
     for m in months:
         rows = month_rows(c, m)
         f = month_figures(c, m, skip, rows)
-        ins = sum(r["amount"] for r in rows if r["bump"] and not (skip and r["one_off"]))
-        per_month.append(dict(month=m, needs=f["needs"], wants=f["wants"] - ins, savings=f["savings"], income=f["income"],
+        # Insurance comes out of whichever bucket it sits in (the spreadsheet's own months always kept it in Wants).
+        ins = {"needs": 0, "wants": 0}
+        for r in rows:
+            if r["bump"] and not (skip and r["one_off"]):
+                ins["wants" if f["legacy"] or r["bucket"] != "needs" else "needs"] += r["amount"]
+        per_month.append(dict(month=m, needs=f["needs"] - ins["needs"], wants=f["wants"] - ins["wants"], savings=f["savings"], income=f["income"],
                               unused=f["unused"], legacy=f["legacy"], flags=month_flags(c, m)))
         if f["unused"] is not None:
             unused_vals.append(f["unused"])

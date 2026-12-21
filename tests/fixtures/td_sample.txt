@@ -1,0 +1,21 @@
+                                                                              TD CASH BACK VISA* CARD
+  KIRK SAMPLE                                                                 Account Number: 4520 XXXX XXXX 1234
+  123 MAIN ST
+  AIRDRIE AB  T4B 0A1                                                         STATEMENT DATE: December 15, 2026
+                                                                              STATEMENT PERIOD: November 16, 2026 to December 15, 2026
+
+  TRANSACTION   POSTING
+  DATE          DATE      ACTIVITY DESCRIPTION                     AMOUNT($)  PREVIOUS STATEMENT BALANCE                 $820.40
+  NOV 17        NOV 18    PAYMENT - THANK YOU                       -$820.40  Payments & Credits                        -$820.40
+  NOV 18        NOV 19    AMAZON.CA*ZX12Y3 AMAZON.CA ON               $64.99  Purchases & Debits                       $1,058.29
+  NOV 20        NOV 21    SAFEWAY #8890 AIRDRIE AB                   $112.40  Cash Advances                                $0.00
+  NOV 24        NOV 25    AMZN MKTP CA*AB1CD2 WWW.AMAZON.CA          $58.21  Interest                                     $0.00
+  NOV 28        NOV 29    NETFLIX.COM 866-579-7172 ON                 $20.99  Fees                                         $0.00
+  DEC 02        DEC 03    SHELL C12345 AIRDRIE AB                     $95.00  NEW BALANCE                              $1,058.29
+  DEC 05        DEC 06    COSTCO WHOLESALE W540 CALGARY AB           $621.69
+  DEC 09        DEC 10    AMAZON.CA*QR45ST6 AMAZON.CA ON              $73.68  Credit Limit                             $5,000.00
+  DEC 12        DEC 13    TIM HORTONS #4321 AIRDRIE AB                $11.33  Available Credit                         $3,941.71
+                                                                              Minimum Payment                             $10.00
+                                                                              Payment Due Date                    January 8, 2027
+
+  NET AMOUNT OF MONTHLY ACTIVITY                                     $237.89

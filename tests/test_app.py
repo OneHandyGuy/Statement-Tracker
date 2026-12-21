@@ -361,6 +361,28 @@ def test_common_merchants_sort_themselves(client):
         assert where("LONDON DRUGS #29") == ("Groceries", "London Drugs")
         assert where("SHOPPERS DRUG MART #1") == ("Groceries", "Shoppers")   # the longer, older rule still wins
         assert where("ESPRESSO HOUSE") is None and where("CORONATION PARK") is None
+        assert where("WAWANESA INSURANCE WINNIPEG") == ("Insurance", "Other Insurance")
+        assert where("TD INSURANCE MELOCHE") == ("Insurance", "Other Insurance")
+        assert where("AIRDRIE MEDICAL CLINIC") == ("Health", "Medical")
+        assert where("SOUTH HEALTH CAMPUS HOSPITAL") == ("Health", "Medical")
+        assert where("REXALL #7123") == ("Health", "Pharmacy")
+        buckets = dict(c.execute("SELECT name, bucket FROM sections WHERE name IN ('Insurance','Health')").fetchall())
+        assert buckets == {"Insurance": "needs", "Health": "needs"}
+
+
+def test_insurance_moves_from_wants_to_needs_once(client):
+    login(client)
+    from server import db
+    with db.tx() as c:
+        c.execute("UPDATE sections SET bucket='wants' WHERE name='Insurance'")
+        c.execute("DELETE FROM settings WHERE key='insurance_needs'")
+    db.init()
+    with db.tx() as c:
+        assert c.execute("SELECT bucket FROM sections WHERE name='Insurance'").fetchone()[0] == "needs"
+        c.execute("UPDATE sections SET bucket='wants' WHERE name='Insurance'")      # a later choice in Setup is kept
+    db.init()
+    with db.tx() as c:
+        assert c.execute("SELECT bucket FROM sections WHERE name='Insurance'").fetchone()[0] == "wants"
 
 
 def test_review_marks_guesses(client):
@@ -788,3 +810,55 @@ def test_bills_csv_needs_the_basic_columns(client):
     login(client)
     r = client.post("/api/import/bills", files={"file": ("b.csv", "when,who\n1,2\n", "text/csv")})
     assert r.status_code == 400
+
+
+def test_new_section_returns_its_id_for_the_category_picker(client):
+    login(client)
+    r = client.post("/api/sections", json={"name": "Pets", "bucket": "wants"})
+    assert r.status_code == 200
+    sid = r.json()["id"]
+    item = client.post("/api/items", json={"section_id": sid, "name": "Vet"}).json()
+    L = client.get("/api/lookups").json()
+    assert any(s["id"] == sid and s["name"] == "Pets" for s in L["sections"])
+    assert any(i["id"] == item["id"] and i["section_id"] == sid for i in L["items"])
+    assert client.post("/api/sections", json={"name": "Pets", "bucket": "wants"}).status_code == 400
+
+
+def test_td_summary_box_beside_transactions_is_not_read_as_amounts():
+    from server import parsers
+    text = (FIX / "td_sample.txt").read_text()
+    r = parsers.parse_generic(text)
+    amounts = {t["description"]: t["amount"] for t in r["transactions"]}
+    assert len(r["transactions"]) == 9                      # lines beside "Previous balance" and "New balance" are kept too
+    assert amounts["AMAZON.CA*ZX12Y3 AMAZON.CA ON"] == 6499    # not the $1,058.29 printed beside it
+    assert amounts["SAFEWAY #8890 AIRDRIE AB"] == 11240
+    assert sum(v for k, v in amounts.items() if "AMAZON" in k) == 6499 + 5821 + 7368
+    assert r["issuer"] == "TD Visa" and r["new_balance"] == 105829 and r["previous_balance"] == 82040
+    assert all(c["ok"] for c in r["checks"])
+
+
+def test_td_online_activity_page_reads_the_debit_not_the_running_balance():
+    from server import parsers
+    r = parsers.parse_generic((FIX / "td_online_activity.txt").read_text())
+    amz = [t["amount"] for t in r["transactions"] if t["description"].startswith("AMZN")]
+    assert sorted(amz) == [1780, 8335, 9449]                     # $195.64, not the $1,258.10 of running balances
+    assert len(r["transactions"]) == 11 and sum(t["amount"] for t in r["transactions"] if t["amount"] > 0) == 78568
+    assert [t["amount"] for t in r["transactions"] if t["kind"] == "payment"] == [-61227]
+    assert r["due_date"] == "2027-01-08" and r["new_balance"] == 78568
+    assert all(c["ok"] for c in r["checks"])
+
+
+def test_td_lines_sort_into_insurance(client):
+    login(client)
+    from server import db, merchants
+    with db.tx() as c:
+        name = lambda d: c.execute("SELECT s.name FROM items i JOIN sections s ON s.id=i.section_id WHERE i.id=?", (merchants.guess(c, d),)).fetchone()[0]
+        assert name("AB BLUE CROSS - IP PLA") == name("LEGACY INS. 800-745-09") == name("NBX*UV ASSURANCE") == "Insurance"
+
+
+def test_bmo_previous_total_balance_is_found():
+    from server import parsers
+    r = parsers.parse_generic((FIX / "bmo_sample.txt").read_text())
+    assert r["issuer"] == "BMO Mastercard" and r["previous_balance"] == 140218 and r["new_balance"] == 80977
+    assert len(r["transactions"]) == 8 and r["due_date"] == "2027-01-04"
+    assert all(c["ok"] for c in r["checks"])
