@@ -862,3 +862,122 @@ def test_bmo_previous_total_balance_is_found():
     assert r["issuer"] == "BMO Mastercard" and r["previous_balance"] == 140218 and r["new_balance"] == 80977
     assert len(r["transactions"]) == 8 and r["due_date"] == "2027-01-04"
     assert all(c["ok"] for c in r["checks"])
+
+
+def _item(c, name):
+    return next(i["id"] for i in c.get("/api/lookups").json()["items"] if i["name"] == name)
+
+
+def _entry(c, **kw):
+    r = c.post("/api/transactions", json={"month": "2026-12", "amount": 40000, "paid_from": "joint", **kw})
+    assert r.status_code == 200, r.text
+    return c.get("/api/months/2026-12/overview").json()["by_account_entries"][-1]
+
+
+def test_unpaid_entry_counts_in_what_the_account_needs(client):
+    login(client)
+    legacy_accounts()
+    def joint():
+        return next(a for a in client.get("/api/months/2026-12/overview").json()["accounts"] if a["key"] == "joint")
+    before = joint()["outflow"]
+    client.put("/api/months/2026-12/balances", json={"joint": 0})
+    e = _entry(client, item_id=_item(client, "House Taxes"))
+    assert joint()["outflow"] == before + 40000 and joint()["move_in"] == before + 40000 + joint()["float"]
+    client.patch(f"/api/transactions/{e['id']}", json={"paid": True})
+    assert joint()["outflow"] == before
+    client.patch(f"/api/transactions/{e['id']}", json={"paid": False})
+    assert client.delete(f"/api/transactions/{e['id']}").status_code == 200
+    assert joint()["outflow"] == before
+
+
+def test_entry_without_a_category_is_listed_until_it_gets_one(client):
+    login(client)
+    e = _entry(client, item_id=_item(client, "House Taxes"), description="House taxes")
+    from server import db
+    with db.tx() as c:
+        c.execute("UPDATE transactions SET item_id=NULL WHERE id=?", (e["id"],))
+    m = client.get("/api/months/2026-12").json()
+    assert [t["id"] for t in m["uncategorized"]] == [e["id"]] and m["buckets"]["needs"] == 0
+    assert client.patch(f"/api/transactions/{e['id']}", json={"item_id": 999999}).status_code == 400
+    client.patch(f"/api/transactions/{e['id']}", json={"item_id": _item(client, "House Taxes")})
+    m = client.get("/api/months/2026-12").json()
+    assert not m["uncategorized"] and m["buckets"]["needs"] == 40000
+
+
+def test_changing_a_repeating_entrys_category_moves_every_line_from_that_month(client):
+    login(client)
+    e = _entry(client, item_id=_item(client, "Golf"), freq="weekly", start="2026-12-04")
+    client.patch(f"/api/transactions/{e['id']}", json={"item_id": _item(client, "House Taxes")})
+    m = client.get("/api/months/2026-12").json()
+    assert m["buckets"]["needs"] == 160000 and m["buckets"]["wants"] == 0
+
+
+def test_bank_debit_without_a_category_is_listed_and_can_be_filed(client):
+    login(client)
+    legacy_accounts()
+    client.post("/api/bank-debits", json={"name": "Mortgage", "amount": 130000, "account": "joint", "item_id": _item(client, "Mortgage")})
+    client.post("/api/months/2026-12/post-bank-debits")
+    did = client.post("/api/bank-debits", json={"name": "City taxes", "amount": 40000, "account": "joint"}).json()["id"]
+    before = client.get("/api/months/2026-12").json()
+    assert [d["id"] for d in before["uncategorized_debits"]] == [did]
+    assert client.patch(f"/api/bank-debits/{did}/item", json={"item_id": _item(client, "House Taxes"), "month": "2026-12"}).status_code == 200
+    m = client.get("/api/months/2026-12").json()
+    assert not m["uncategorized_debits"] and m["buckets"]["needs"] == before["buckets"]["needs"] + 40000
+    client.patch(f"/api/bank-debits/{did}/item", json={"item_id": _item(client, "Golf"), "month": "2026-12"})
+    m = client.get("/api/months/2026-12").json()
+    assert m["buckets"]["wants"] == 40000 and m["buckets"]["needs"] == before["buckets"]["needs"]
+
+
+def test_bank_debit_added_after_the_month_was_recorded_is_pointed_out(client):
+    login(client)
+    legacy_accounts()
+    from server import service
+    now = service.current_month()
+    client.post("/api/bank-debits", json={"name": "Mortgage", "amount": 130000, "account": "joint", "item_id": _item(client, "Mortgage")})
+    assert not client.get(f"/api/months/{now}").json()["unrecorded_debits"]      # nothing recorded yet: the month's own button covers it
+    client.post(f"/api/months/{now}/post-bank-debits")
+    client.post("/api/bank-debits", json={"name": "House Taxes", "amount": 40000, "account": "joint", "item_id": _item(client, "House Taxes")})
+    assert [d["name"] for d in client.get(f"/api/months/{now}").json()["unrecorded_debits"]] == ["House Taxes"]
+    client.post(f"/api/months/{now}/post-bank-debits")
+    assert not client.get(f"/api/months/{now}").json()["unrecorded_debits"]
+
+
+def test_search_says_where_each_result_is_filed(client):
+    login(client)
+    _entry(client, item_id=_item(client, "House Taxes"), freq="monthly")
+    r = client.get("/api/search?q=house taxes").json()["rows"][0]
+    assert (r["bucket"], r["section"], r["item"]) == ("needs", "Utilities", "House Taxes")
+
+
+def test_deleting_a_bank_debit_from_payments_due_keeps_earlier_months(client):
+    login(client)
+    legacy_accounts()
+    did = client.post("/api/bank-debits", json={"name": "House Taxes", "amount": 40000, "account": "joint", "item_id": _item(client, "House Taxes")}).json()["id"]
+    for m in ("2026-11", "2026-12"):
+        client.post(f"/api/months/{m}/post-bank-debits")
+    assert client.delete(f"/api/months/2026-12/debits/{did}").status_code == 200
+    for m, there in (("2026-11", True), ("2026-12", False), ("2027-01", False)):
+        o = client.get(f"/api/months/{m}/overview").json()
+        joint = next(a for a in o["accounts"] if a["key"] == "joint")
+        assert bool(o["debits"]) == there and joint["outflow"] == (40000 if there else 0), m
+        assert client.get(f"/api/months/{m}").json()["buckets"]["needs"] == (40000 if there else 0), m
+    assert client.get("/api/bank-debits").json() == []
+    assert client.post("/api/months/2026-12/post-bank-debits").json()["posted"] == 0
+
+
+def test_every_month_moves_in_enough_for_what_leaves_each_account(client):
+    login(client)
+    legacy_accounts()
+    from server import service
+    now = service.current_month()
+    months = [service._add_months(now, -2), service._add_months(now, -1), now]
+    client.post("/api/bank-debits", json={"name": "Solar Loan", "amount": 30000, "account": "kirk_chequing"})
+    for amt, acct in ((40000, "joint"), (7000, "kirk_chequing")):
+        r = client.post("/api/transactions", json={"month": months[0], "item_id": _item(client, "House Taxes"), "amount": amt, "paid_from": acct, "freq": "monthly"})
+        assert r.status_code == 200
+    for m in months:
+        client.put(f"/api/months/{m}/balances", json={"joint": 10000, "kirk_chequing": 10000})
+        acc = {a["key"]: a for a in client.get(f"/api/months/{m}/overview").json()["accounts"]}
+        assert acc["joint"]["outflow"] == 40000 and acc["kirk_chequing"]["outflow"] == 37000, m
+        for a in (acc["joint"], acc["kirk_chequing"]):   # after moving in and paying everything, the account sits at its float or above
+            assert a["balance"] + a["move_in"] - a["outflow"] >= a["float"], m

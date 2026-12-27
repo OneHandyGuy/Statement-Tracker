@@ -157,6 +157,8 @@ def tx(path=None):
 def init(path=None, generic=False):
     with tx(path) as c:
         c.executescript(SCHEMA)
+        if "ended_from" not in {r[1] for r in c.execute("PRAGMA table_info(bank_debits)")}:     # deleted from this month on; earlier months keep it
+            c.execute("ALTER TABLE bank_debits ADD COLUMN ended_from TEXT")
         if "income" not in {r[1] for r in c.execute("PRAGMA table_info(items)")}:
             c.execute("ALTER TABLE items ADD COLUMN income INTEGER DEFAULT 0")
         def addcol(table, col, ddl):

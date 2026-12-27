@@ -88,7 +88,7 @@ function vendorName(d) { const w = []; for (const t of String(d || '').replace(/
 function pickCategory(currentId, hint, prefill) {
   return new Promise(resolve => {
     const dlg = document.createElement('dialog'); dlg.className = 'picker';
-    const secOpts = L.sections.map(x => `<option value="${x.id}">${esc(x.name)}</option>`).join('');
+    const secOpts = '<option value="">Choose a section…</option>' + L.sections.map(x => `<option value="${x.id}">${esc(x.name)} (${esc(bucketName(x.bucket))})</option>`).join('');
     dlg.innerHTML = `<h2 style="margin:0 0 4px">Choose a category</h2>${hint ? `<p class="small muted" style="margin:0 0 8px">${esc(hint)}</p>` : ''}
       <input type="search" id="pq" placeholder="Search categories…" aria-label="Search categories" autocomplete="off" style="width:100%">
       <div class="plist" id="plist"></div>
@@ -103,10 +103,8 @@ function pickCategory(currentId, hint, prefill) {
     let done = false; const fin = v => { if (done) return; done = true; dlg.close(); dlg.remove(); resolve(v); };
     const q = dlg.querySelector('#pq'), list = dlg.querySelector('#plist'), nn = dlg.querySelector('#pnew');
     let typedNew = false;
-    const last = (() => { try { return localStorage.getItem('lastSection'); } catch (e) { return null; } })();
-    const misc = L.sections.find(x => x.name === 'Miscellaneous');
     const psec = dlg.querySelector('#psec'), newSec = dlg.querySelector('#pnewsec'), secName = dlg.querySelector('#psecname');
-    psec.value = last && L.sections.some(x => String(x.id) === last) ? last : (misc ? misc.id : L.sections[0].id);
+    psec.value = '';   // never guess: a guessed section files the entry somewhere you didn't pick
     psec.addEventListener('change', () => { newSec.hidden = psec.value !== 'new'; if (!newSec.hidden) secName.focus(); });
     const draw = () => {
       const t = q.value.trim().toLowerCase(); let h = '';
@@ -125,6 +123,7 @@ function pickCategory(currentId, hint, prefill) {
     dlg.querySelector('#padd').addEventListener('click', async () => {
       const name = nn.value.trim(); let sid = +psec.value;
       if (!name) { dlg.querySelector('#perr').textContent = 'Type a name first.'; return; }
+      if (!psec.value) { dlg.querySelector('#perr').textContent = 'Choose a section, so it counts as a need, want or saving.'; psec.focus(); return; }
       if (psec.value === 'new' && !secName.value.trim()) { dlg.querySelector('#perr').textContent = 'Type a name for the new section.'; secName.focus(); return; }
       const dup = L.items.find(i => i.section_id === sid && i.name.toLowerCase() === name.toLowerCase());
       if (dup) return fin(dup.id);
@@ -139,10 +138,9 @@ function pickCategory(currentId, hint, prefill) {
           }
           psec.value = sid; newSec.hidden = true;
           const dup2 = L.items.find(i => i.section_id === sid && i.name.toLowerCase() === name.toLowerCase());
-          if (dup2) { try { localStorage.setItem('lastSection', String(sid)); } catch (e) {} return fin(dup2.id); }
+          if (dup2) return fin(dup2.id);
         }
         const r = await api('/api/items', {json: {section_id: sid, name}});
-        try { localStorage.setItem('lastSection', String(sid)); } catch (e) {}
         const fresh = await api('/api/lookups'); L.sections = fresh.sections; L.items = fresh.items;
         fin(r.id);
       } catch (err) { dlg.querySelector('#perr').textContent = err.message; }
@@ -150,6 +148,10 @@ function pickCategory(currentId, hint, prefill) {
     draw(); dlg.showModal(); q.focus();
   });
 }
+const bucketName = b => ({needs: 'Needs', wants: 'Wants', savings: 'Savings', moneyback: 'Money back'})[b] || b;
+const wherePath = (bucket, section, item) => [bucketName(bucket), section, item].join(' › ');
+function itemWhere(id) { const i = L.items.find(x => x.id === id), s = i && L.sections.find(x => x.id === i.section_id); return s ? wherePath(s.bucket, s.name, i.name) : ''; }
+const catBtn = (act, id, item, desc, month) => `<button type="button" class="btn sm pick duecat${item ? '' : ' empty'}" data-act="${act}" data-id="${id}" data-cur="${item || ''}" data-desc="${esc(desc)}" data-norule="1" data-month="${esc(month || '')}" aria-label="Category for ${esc(desc)}"><span>${item ? esc(itemWhere(item)) : 'Choose a category…'}</span><span aria-hidden="true">▾</span></button>`;
 function itemLabel(id) { const i = L.items.find(x => x.id === id); return i ? `${i.name}` : ''; }
 
 // ---------------------------------------------------------------- login / routing
@@ -270,7 +272,7 @@ async function runSearch(q) {
   if (!r.count) { box.innerHTML = `<p class="muted small" style="margin:10px 4px">Nothing found for "${esc(q)}".</p>`; return; }
   const byMonth = {}; r.rows.forEach(t => (byMonth[t.month] = byMonth[t.month] || []).push(t));
   box.innerHTML = `<div class="sum small"><strong>${r.count}${r.capped ? '+' : ''} found</strong> · ${money(r.total)} in ${r.months.length} month${r.months.length === 1 ? '' : 's'}: ${r.months.map(m => `<a href="#home/${esc(m.month)}">${esc(mlabel(m.month))} (${m.count})</a>`).join(', ')}</div>
-   <div class="sres">${Object.keys(byMonth).map(m => `<div class="sm"><a class="smh" href="#home/${esc(m)}">${esc(mlabel(m))}</a>${byMonth[m].map(t => `<div class="sr-row"><span class="d small num">${esc((t.txn_date || '').slice(5))}</span><span class="ds">${esc(t.description)}<span class="small muted"> ${esc([t.item, t.card].filter(Boolean).join(' · '))}</span></span><span class="num t">${money(t.amount)}</span></div>`).join('')}</div>`).join('')}</div>`;
+   <div class="sres">${Object.keys(byMonth).map(m => `<div class="sm"><a class="smh" href="#home/${esc(m)}">${esc(mlabel(m))}</a>${byMonth[m].map(t => `<div class="sr-row"><span class="d small num">${esc((t.txn_date || '').slice(5))}</span><span class="ds">${esc(t.description)}<span class="small srcat${t.item ? ' muted' : ' err'}">${t.item ? esc(wherePath(t.bucket, t.section, t.item)) : 'No category yet'}${t.card ? ' · ' + esc(t.card) : ''}</span></span><span class="num t">${money(t.amount)}</span></div>`).join('')}</div>`).join('')}</div>`;
 }
 document.addEventListener('input', e => { if (e.target.id === 'q') { clearTimeout(runSearch.h); runSearch.h = setTimeout(() => runSearch(e.target.value), 220); } });
 function fundBar(d) {
@@ -307,9 +309,9 @@ async function monthBody(m, d) {
   const i1 = md.indexOf('<!--INC-->'), i2 = md.indexOf('<!--BYC-->'), i3 = md.indexOf('<!--REST-->');
   const flags = md.slice(0, md.indexOf('<div class="grid2"')), income = md.slice(i1 + 10, i2), rest = md.slice(i3 + 11);
   const cards = o.cards.length ? o.cards.map(c => `<div class="line"><div class="l"><div class="t">${esc(c.card)}${c.account_last4 ? ' •••• ' + esc(c.account_last4) : ''}</div><div class="small ${c.due_date && !c.paid ? 'duered' : 'muted'}">${c.due_date ? 'Due ' + esc(dlabel(c.due_date)) : 'No due date'}</div></div><div class="right"><div class="t num">${money(c.new_balance)}</div>${paidBtn('paid', c.id, m, c.paid)}</div></div>`).join('') : '<p class="muted small">No card statements for this month yet.</p>';
-  const debs = o.debits.length ? o.debits.map(x => `<div class="line"><div class="l"><div class="t">${esc(x.name)}</div><div class="small muted">Monthly${x.day_of_month ? ' · the ' + ord(x.day_of_month) : ''} <input class="dayin" type="date" data-act="debit-day" data-id="${x.id}" min="${m}-01" max="${m}-${String(new Date(+m.slice(0, 4), +m.slice(5, 7), 0).getDate()).padStart(2, '0')}" value="${x.day_of_month ? m + '-' + String(Math.min(x.day_of_month, new Date(+m.slice(0, 4), +m.slice(5, 7), 0).getDate())).padStart(2, '0') : ''}" aria-label="Day of the month for ${esc(x.name)} (optional)"></div><label class="pf">Paid from ${acctSelect(x.account_key, `data-act="debit-acct" data-id="${x.id}" aria-label="Paid from for ${esc(x.name)}"`)}</label></div><div class="right"><span class="mi amt-mi"><i>$</i><input class="num" inputmode="decimal" data-act="debit-amt" data-id="${x.id}" data-month="${m}" value="${(x.amount / 100).toFixed(2)}" aria-label="This month's amount for ${esc(x.name)}"></span>${x.changed ? `<div class="small muted">usual ${money(x.base_amount)}</div>` : ''}${paidBtn('dpaid', x.id, m, x.paid)}</div></div>`).join('') : '<p class="muted small">No bank debits set up. Add them in Setup.</p>';
+  const debs = o.debits.length ? o.debits.map(x => `<div class="line"><div class="l"><div class="t">${esc(x.name)}</div><div class="small muted">Monthly${x.day_of_month ? ' · the ' + ord(x.day_of_month) : ''} <input class="dayin" type="date" data-act="debit-day" data-id="${x.id}" min="${m}-01" max="${m}-${String(new Date(+m.slice(0, 4), +m.slice(5, 7), 0).getDate()).padStart(2, '0')}" value="${x.day_of_month ? m + '-' + String(Math.min(x.day_of_month, new Date(+m.slice(0, 4), +m.slice(5, 7), 0).getDate())).padStart(2, '0') : ''}" aria-label="Day of the month for ${esc(x.name)} (optional)"></div><label class="pf">Paid from ${acctSelect(x.account_key, `data-act="debit-acct" data-id="${x.id}" aria-label="Paid from for ${esc(x.name)}"`)}</label>${catBtn('debit-cat', x.id, x.item_id, x.name, m)}</div><div class="right"><span class="mi amt-mi"><i>$</i><input class="num" inputmode="decimal" data-act="debit-amt" data-id="${x.id}" data-month="${m}" value="${(x.amount / 100).toFixed(2)}" aria-label="This month's amount for ${esc(x.name)}"></span>${x.changed ? `<div class="small muted">usual ${money(x.base_amount)}</div>` : ''}${paidBtn('dpaid', x.id, m, x.paid)}<button class="btn sm danger" data-act="debit-end" data-id="${x.id}" data-month="${m}" data-name="${esc(x.name)}" aria-label="Delete ${esc(x.name)}">Delete</button></div></div>`).join('') : '<p class="muted small">No bank debits set up. Add them in Setup.</p>';
   const clean = t => String(t || '').replace(/\s*\(from [^)]*\)\s*$/, '').trim();
-  const byAcct = (o.by_account_entries || []).map(e => { const note = clean(e.description); return `<div class="line"><div class="l"><div class="t">${esc(e.item || note || 'Entry')}</div><div class="small muted">${freqLabel(e.freq)}${e.dated ? ' · ' + dlabel(e.date).replace(/, \d{4}$/, '') : (e.day ? ' · the ' + ord(e.day) : '')}${note && note !== 'Entered by hand' && note !== e.item ? ' · ' + esc(note) : ''}</div><label class="pf">Paid from ${acctSelect(e.account_key, `data-act="entry-acct" data-id="${e.id}" aria-label="Paid from for ${esc(e.item || note)}"`)}</label></div><div class="right"><span class="mi amt-mi"><i>$</i><input class="num" inputmode="decimal" data-act="entry-amt" data-id="${e.id}" value="${(e.amount / 100).toFixed(2)}" aria-label="Amount for ${esc(e.item || note)}"></span><button class="btn sm${e.paid ? '' : ' primary'}" data-act="epaid" data-id="${e.id}" data-paid="${e.paid ? 0 : 1}">${e.paid ? '✓ Paid' : 'Mark as paid'}</button></div></div>`; }).join('');
+  const byAcct = (o.by_account_entries || []).map(e => { const note = clean(e.description); return `<div class="line"><div class="l"><div class="t">${esc(e.item || note || 'Entry')}</div><div class="small muted">${freqLabel(e.freq)}${e.dated ? ' · ' + dlabel(e.date).replace(/, \d{4}$/, '') : (e.day ? ' · the ' + ord(e.day) : '')}${note && note !== 'Entered by hand' && note !== e.item ? ' · ' + esc(note) : ''}</div><label class="pf">Paid from ${acctSelect(e.account_key, `data-act="entry-acct" data-id="${e.id}" aria-label="Paid from for ${esc(e.item || note)}"`)}</label>${catBtn('pick-tx', e.id, e.item_id, e.item || note)}</div><div class="right"><span class="mi amt-mi"><i>$</i><input class="num" inputmode="decimal" data-act="entry-amt" data-id="${e.id}" value="${(e.amount / 100).toFixed(2)}" aria-label="Amount for ${esc(e.item || note)}"></span><button class="btn sm${e.paid ? '' : ' primary'}" data-act="epaid" data-id="${e.id}" data-paid="${e.paid ? 0 : 1}">${e.paid ? '✓ Paid' : 'Mark as paid'}</button><button class="btn sm danger" data-act="tx-del" data-ask="1" data-id="${e.id}" data-rec="${e.freq !== 'once' ? 1 : 0}" aria-label="Delete ${esc(e.item || note)}">Delete</button></div></div>`; }).join('');
   const entLeft = (o.by_account_entries || []).filter(e => !e.paid).reduce((a, e) => a + e.amount, 0);
   const byc = md.slice(md.indexOf('<!--BYC-->') + 10, i3).replace(/<\/div><\/div>\s*$/, '</div>');
   const dueLeft = o.cards.filter(c => !c.paid).reduce((a, c) => a + Math.max(0, c.new_balance), 0) + o.debits.filter(x => !x.paid).reduce((a, x) => a + x.amount, 0) + entLeft;
@@ -498,7 +500,13 @@ async function monthDetail(m, d) {
       <span class="small muted"> ${Object.entries(it.cards).map(([k, v]) => esc(k) + ' ' + money(v)).join(' · ')}</span></div><div class="num t">${money(it.total)}</div></div><div id="tx-${it.id}" class="txbox" hidden></div>`).join(''), 'sub')).join('');
     return `<div id="grp-${bk}">` + dd('b' + bk, lab, money(headline) + pct(headline), inner, 'top') + '</div>';
   }).join('');
-  const secs = `<div class="card cats"><h2>Spending by category</h2><p class="small muted" style="margin:0 0 6px">Open Needs, Wants or Savings, then a section, then a category to see every charge in it.</p>${groups}
+  const lone = d.uncategorized || [], loneD = d.uncategorized_debits || [];
+  const needCat = lone.length || loneD.length ? `<div class="note" id="needcat"><strong>Needs a category</strong><p class="small" style="margin:2px 0 6px">These don't count in Needs, Wants or Savings until you choose one.</p>
+    ${lone.map(t => `<div class="line"><div class="l"><div class="t">${esc(t.description)}</div>${catBtn('pick-tx', t.id, null, t.description)}</div><div class="right"><div class="num t">${money(t.amount)}</div>${t.source === 'statement' ? '' : `<button class="btn sm danger" data-act="tx-del" data-ask="1" data-id="${t.id}" data-rec="${t.freq !== 'once' ? 1 : 0}">Delete</button>`}</div></div>`).join('')}
+    ${loneD.map(x => `<div class="line"><div class="l"><div class="t">${esc(x.name)}</div><div class="small muted">Monthly bank debit from Setup</div>${catBtn('debit-cat', x.id, null, x.name, m)}</div><div class="num t">${money(x.amount)}</div></div>`).join('')}</div>` : '';
+  const unrec = d.unrecorded_debits || [];
+  const recNote = unrec.length ? `<div class="note" id="unrec">${unrec.map(x => `${esc(x.name)} (${money(x.amount)})`).join(', ')} ${unrec.length === 1 ? 'is a bank debit that is' : 'are bank debits that are'} not in this month's spending yet. <button class="btn sm" data-act="postdebits" data-month="${esc(m)}">Add to spending</button></div>` : '';
+  const secs = `${needCat}${recNote}<div class="card cats"><h2>Spending by category</h2><p class="small muted" style="margin:0 0 6px">Open Needs, Wants or Savings, then a section, then a category to see every charge in it.</p>${groups}
     <div class="line" style="border-top:2px solid var(--ink);margin-top:8px"><strong>All spending</strong><strong class="num">${money(d.sections.reduce((a, x) => a + x.total, 0))}</strong></div></div>`;
   const cards = Object.entries(d.cards).map(([k, v]) => `<div class="line"><span>${esc(k)}</span><strong class="num">${money(v)}</strong></div>`).join('');
   const sts = d.statements.map(s => `<div class="line"><div class="l"><div class="t">${esc(s.card)} •••• ${esc(s.account_last4 || '')}</div><div class="small muted">${esc(dlabel(s.period_start))} to ${esc(dlabel(s.period_end))} · balance ${money(s.new_balance)}</div></div>
@@ -722,12 +730,13 @@ document.addEventListener('click', async e => {
     else if (a === 'dpaid') { await api(`/api/months/${b.dataset.month}/debits/${b.dataset.id}`, {method: 'PUT', json: {paid: b.dataset.paid === '1'}}); refresh(); }
     else if (a === 'mbal-save') { const body = {}; for (const el of document.querySelectorAll('[data-bal]')) { const v = el.value.trim(); if (v === '') { body[el.dataset.bal] = ''; continue; } const c = toCents(v); if (isNaN(c) || c < 0) throw new Error('Enter each balance as a number.'); body[el.dataset.bal] = c; } await api(`/api/months/${b.dataset.month}/balances`, {method: 'PUT', json: body}); toast('Balances saved.'); refresh(); }
     else if (a === 'pick') { const tx = IMP[+b.dataset.i].transactions[+b.dataset.j]; const id = await pickCategory(tx.item_id, tx.description, vendorName(tx.description)); if (id) { tx.item_id = id; renderImp(); } }
-    else if (a === 'pick-tx') { const id = await pickCategory(+b.dataset.cur, b.dataset.desc, vendorName(b.dataset.desc)); if (id && id !== +b.dataset.cur) { await api('/api/transactions/' + b.dataset.id, {method: 'PATCH', json: {item_id: id, remember: REMEMBER}}); toast('Moved.'); refresh(); } }
+    else if (a === 'pick-tx') { const id = await pickCategory(+b.dataset.cur, b.dataset.desc, vendorName(b.dataset.desc)); if (id && id !== +b.dataset.cur) { await api('/api/transactions/' + b.dataset.id, {method: 'PATCH', json: {item_id: id, remember: REMEMBER && !b.dataset.norule}}); toast('Moved.'); refresh(); } }
+    else if (a === 'debit-cat') { const id = await pickCategory(+b.dataset.cur || null, b.dataset.desc, ''); if (id && id !== +b.dataset.cur) { await api(`/api/bank-debits/${b.dataset.id}/item`, {method: 'PATCH', json: {item_id: id, month: b.dataset.month}}); toast('Saved.'); refresh(); } }
     else if (a === 'theme') { applyTheme(b.dataset.v, THEME.mode); await api('/api/settings', {method: 'PUT', json: {theme: b.dataset.v}}); document.querySelectorAll('.swatch').forEach(x => { const on = x.dataset.v === b.dataset.v; x.classList.toggle('on', on); x.setAttribute('aria-checked', String(on)); }); }
     else if (a === 'restore') { const f = $('#rsfile').files[0]; if (!f) throw new Error('Choose a backup file first.'); if (!confirm('Replace everything in this app with the backup? A copy of the current data is kept on the server as before-restore.db.')) return; const fd = new FormData(); fd.append('file', f); await api('/api/restore', {method: 'POST', body: fd}); toast('Restored.'); await loadLookups(); location.hash = '#home'; route(); }
     else if (a === 'reapply') { const r = await api('/api/rules/reapply', {method: 'POST'}); toast(r.moved ? r.moved + ' moved out of Uncategorized.' : 'Nothing new to sort.'); }
     else if (a === 'entry-pick') { const id = await pickCategory(+b.dataset.item || null, 'Where should this entry go?', ''); if (id) { b.dataset.item = id; b.classList.remove('empty'); b.firstElementChild.textContent = itemLabel(id); } }
-    else if (a === 'entry-add') { const it = +$('#enCat').dataset.item; const amt = toCents($('#enAmt').value); if (!it) throw new Error('Choose a category first.'); if (isNaN(amt) || amt === 0) throw new Error('Enter an amount.'); await api('/api/transactions', {json: {month: b.dataset.month, item_id: it, amount: amt, description: enDesc(), card_id: enCardId(), paid_from: enAcct(), freq: $('#enFreq').value, start: $('#enStart').value || null}}); toast('Added.'); refresh(); }
+    else if (a === 'entry-add') { const it = +$('#enCat').dataset.item; const amt = toCents($('#enAmt').value); if (!it) throw new Error('Choose a category first.'); if (isNaN(amt) || amt === 0) throw new Error('Enter an amount.'); await api('/api/transactions', {json: {month: b.dataset.month, item_id: it, amount: amt, description: enDesc(), card_id: enCardId(), paid_from: enAcct(), freq: $('#enFreq').value, start: $('#enStart').value || null}}); toast('Added under ' + itemWhere(it) + '.'); refresh(); }
     else if (a === 'save') await saveStatement(+b.dataset.i);
     else if (a === 'acct-save') { const row = b.closest('[data-acct]'); const f = toCents(row.querySelector('[data-f=afloat]').value || '0'); if (isNaN(f) || f < 0) throw new Error('Enter the float as a dollar amount.'); await api('/api/accounts/' + b.dataset.key, {method: 'PATCH', json: {name: row.querySelector('[data-f=aname]').value, float: f}}); toast('Saved.'); viewSetup(); }
     else if (a === 'acct-del') { if (confirm(`Remove ${b.dataset.name}? It is only hidden from now on. Past balances stay, and any bank debits paid from it move to the account your cards are paid from.`)) { await api('/api/accounts/' + b.dataset.key, {method: 'DELETE'}); toast('Removed.'); viewSetup(); } }
@@ -754,12 +763,13 @@ document.addEventListener('click', async e => {
       <div class="field f-save"><button class="btn sm primary" data-act="tx-edit-save" data-id="${b.dataset.id}">Save</button></div></div>`; }
     else if (a === 'tx-edit-save') { const row = b.closest('.tx'); const amt = toCents(row.querySelector('[data-te=amt]').value); if (isNaN(amt) || amt === 0) throw new Error('Enter an amount.'); await api('/api/transactions/' + b.dataset.id, {method: 'PATCH', json: {amount: amt, description: row.querySelector('[data-te=desc]').value, pay: row.querySelector('[data-te=pay]').value, ...editSched(row, b)}}); toast('Saved.'); refresh(); }
     else if (a === 'card-rename') { const row = b.closest('.line'); await api('/api/cards/' + b.dataset.id, {method: 'PATCH', json: {name: row.querySelector('input').value}}); toast('Saved.'); await loadLookups(); viewImport(); }
-    else if (a === 'tx-del') { if (b.dataset.rec === '1' && !confirm('This entry repeats. Delete it from this month on?')) return; await api('/api/transactions/' + b.dataset.id, {method: 'DELETE'}); refresh(); }
+    else if (a === 'tx-del') { if (b.dataset.rec === '1' && !confirm('This entry repeats. Delete it from this month on?')) return; if (b.dataset.ask && b.dataset.rec !== '1' && !confirm('Delete this entry? It also comes out of Spending.')) return; await api('/api/transactions/' + b.dataset.id, {method: 'DELETE'}); refresh(); }
     else if (a === 'income-save') { const body = {}; for (const el of document.querySelectorAll('[data-inc]')) { const v = el.value.trim(); body[el.dataset.inc] = v === '' ? null : toCents(v); if (v !== '' && (isNaN(body[el.dataset.inc]) || body[el.dataset.inc] < 0)) throw new Error('Enter pay as a dollar amount.'); } await api(`/api/months/${b.dataset.month}/income`, {method: 'PUT', json: body}); toast('Income saved.'); refresh(); }
     else if (a === 'balance-save') { const body = {}; for (const el of document.querySelectorAll('[data-fund]')) { const v = el.value.trim(); if (v === '') { body[el.dataset.fund] = ''; continue; } const c = toCents(v); if (isNaN(c) || c < 0) throw new Error('Enter each balance as a number.'); body[el.dataset.fund] = String(c); } await api('/api/settings', {method: 'PUT', json: body}); toast('Balances saved.'); refresh(); }
     else if (a === 'settings-save') { const body = {}; document.querySelectorAll('[data-s]').forEach(i => body[i.dataset.s] = i.value); await api('/api/settings', {method: 'PUT', json: body}); toast('Saved.'); }
     else if (a === 'mb-save') { const tr = b.closest('tr'); await api('/api/items/' + tr.dataset.mbitem, {method: 'PATCH', json: {section_id: +tr.dataset.section, name: tr.dataset.name, offsets: tr.querySelector('[data-f=offsets]').value, income: +tr.querySelector('[data-f=income]').value}}); toast('Saved.'); }
     else if (a === 'debit-save' || a === 'debit-add') await saveDebit(b.closest('.drow'), a === 'debit-add');
+    else if (a === 'debit-end') { if (!confirm(`Delete ${b.dataset.name} from ${mlabel(b.dataset.month)} on? Earlier months keep it.`)) return; await api(`/api/months/${b.dataset.month}/debits/${b.dataset.id}`, {method: 'DELETE'}); toast('Deleted.'); refresh(); }
     else if (a === 'debit-del') { await api('/api/bank-debits/' + b.closest('.drow').dataset.debit, {method: 'DELETE'}); viewSetup(); }
     else if (a === 'rule-del') { await api('/api/rules/' + b.closest('[data-rule]').dataset.rule, {method: 'DELETE'}); viewSetup(); }
     else if (a === 'wb-preview') await workbook(false);

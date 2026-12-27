@@ -120,11 +120,11 @@ def remember_rules(c, remembers):
     return n
 
 
-def post_bank_debits(c, month):
+def post_bank_debits(c, month, only=None):
     bank = card_id(c, "Bank Account")
     made = 0
-    for d in c.execute("SELECT * FROM bank_debits WHERE active=1").fetchall():
-        if not d["item_id"]:
+    for d in c.execute("SELECT * FROM bank_debits WHERE active=1 AND (ended_from IS NULL OR ended_from>?)", (month,)).fetchall():
+        if not d["item_id"] or (only and d["id"] != only):
             continue
         exists = c.execute("SELECT 1 FROM transactions WHERE month=? AND card_id=? AND item_id=? AND source IN ('bank','sheet')",
                            (month, bank, d["item_id"])).fetchone()
@@ -434,7 +434,7 @@ def _find_item(c, name):
 def import_bills(c, rows, commit=False):
     """Each bill either sets this month's amount for a regular bank debit with the same name, or becomes a one-time entry
     (the same as one typed in with "Add an entry"). A bill already entered with the same date, name and amount is skipped."""
-    debits = c.execute("SELECT * FROM bank_debits WHERE active=1").fetchall()
+    debits = c.execute("SELECT * FROM bank_debits WHERE active=1 AND ended_from IS NULL").fetchall()
     accounts = {a["key"]: a["key"] for a in c.execute("SELECT key FROM accounts").fetchall()}
     accounts.update({a["name"].lower(): a["key"] for a in c.execute("SELECT key, name FROM accounts").fetchall()})
     rules = load_rules(c)
