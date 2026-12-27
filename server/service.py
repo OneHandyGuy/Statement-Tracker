@@ -120,11 +120,11 @@ def remember_rules(c, remembers):
     return n
 
 
-def post_bank_debits(c, month):
+def post_bank_debits(c, month, only=None):
     bank = card_id(c, "Bank Account")
     made = 0
     for d in c.execute("SELECT * FROM bank_debits WHERE active=1").fetchall():
-        if not d["item_id"]:
+        if not d["item_id"] or (only and d["id"] != only):
             continue
         exists = c.execute("SELECT 1 FROM transactions WHERE month=? AND card_id=? AND item_id=? AND source IN ('bank','sheet')",
                            (month, bank, d["item_id"])).fetchone()

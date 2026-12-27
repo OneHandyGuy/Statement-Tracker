@@ -364,7 +364,7 @@ def api_months(c=Depends(conn)):
 
 @app.get("/api/months/{month}", dependencies=auth)
 def api_month(month: str, c=Depends(conn)):
-    s = calc.month_summary(c, month)
+    s = calc.month_summary(c, month, service.current_month())
     s["statements"] = [dict(r) for r in c.execute(
         "SELECT s.*, k.name AS card FROM statements s JOIN cards k ON k.id=s.card_id WHERE s.month=? ORDER BY s.period_end", (month,))]
     s["flags"] = calc.month_flags(c, month)
@@ -398,8 +398,8 @@ def search(q: str = "", c=Depends(conn)):
     except ValueError:
         pass
     rows = [dict(r) for r in c.execute(f"""SELECT t.id,t.month,t.txn_date,t.description,t.amount,t.kind,t.source,
-            i.name AS item, k.name AS card FROM transactions t
-            LEFT JOIN items i ON i.id=t.item_id LEFT JOIN cards k ON k.id=t.card_id
+            i.name AS item, s.name AS section, s.bucket, k.name AS card FROM transactions t
+            LEFT JOIN items i ON i.id=t.item_id LEFT JOIN sections s ON s.id=i.section_id LEFT JOIN cards k ON k.id=t.card_id
             WHERE t.kind IN ('purchase','refund','fee','interest') AND ({' OR '.join(clauses)})
             ORDER BY t.month DESC, t.txn_date DESC, t.id DESC LIMIT 300""", args)]
     months = {}
@@ -487,14 +487,16 @@ def patch_txn(tid: int, body: TxnPatch, c=Depends(conn)):
     t = c.execute("SELECT * FROM transactions WHERE id=?", (tid,)).fetchone()
     if not t:
         raise HTTPException(404, "Transaction not found.")
-    if body.item_id is not None:
-        c.execute("UPDATE transactions SET item_id=? WHERE id=?", (body.item_id, tid))
-        if body.remember:
-            service.remember_rules(c, [dict(description=t["description"], item_id=body.item_id)])
     if body.one_off is not None:
         c.execute("UPDATE transactions SET one_off=? WHERE id=?", (1 if body.one_off else 0, tid))
     repeating = t["source"] == "manual" and t["series_id"] and (t["freq"] or "once") != "once"
     W, WA = (("series_id=? AND month>=?", (t["series_id"], t["month"])) if repeating else ("id=?", (tid,)))   # a repeating entry changes from this month on
+    if body.item_id is not None:
+        if not c.execute("SELECT 1 FROM items WHERE id=?", (body.item_id,)).fetchone():
+            raise HTTPException(400, "Choose a category.")
+        c.execute(f"UPDATE transactions SET item_id=? WHERE {W}", (body.item_id, *WA))
+        if body.remember:
+            service.remember_rules(c, [dict(description=t["description"], item_id=body.item_id)])
     if body.paid is not None or body.paid_from is not None or body.pay is not None or body.freq is not None or body.day is not None or body.start is not None:
         if t["source"] != "manual":
             raise HTTPException(400, "Only entries you typed in can be changed this way.")
@@ -784,6 +786,28 @@ class DebitAccount(BaseModel):
 @app.patch("/api/bank-debits/{did}/account", dependencies=auth)
 def patch_debit_account(did: int, body: DebitAccount, c=Depends(conn)):
     c.execute("UPDATE bank_debits SET account=? WHERE id=?", (_clean_account(body.account, c), did))
+    return {"ok": True}
+
+
+class DebitItem(BaseModel):
+    item_id: int
+    month: str
+
+
+@app.patch("/api/bank-debits/{did}/item", dependencies=auth)
+def patch_debit_item(did: int, body: DebitItem, c=Depends(conn)):
+    """File a bank debit under a category, from the month being looked at on."""
+    d = c.execute("SELECT * FROM bank_debits WHERE id=?", (did,)).fetchone()
+    if not d:
+        raise HTTPException(404, "Bank debit not found.")
+    if not c.execute("SELECT 1 FROM items WHERE id=?", (body.item_id,)).fetchone():
+        raise HTTPException(400, "Choose a category.")
+    c.execute("UPDATE bank_debits SET item_id=? WHERE id=?", (body.item_id, did))
+    if d["item_id"]:   # months where it is already recorded move with it
+        c.execute("UPDATE transactions SET item_id=? WHERE month>=? AND item_id=? AND source='bank' AND description=?",
+                  (body.item_id, body.month, d["item_id"], d["name"] + " (pre-authorized)"))
+    elif c.execute("SELECT 1 FROM transactions WHERE month=? AND source='bank' LIMIT 1", (body.month,)).fetchone():
+        service.post_bank_debits(c, body.month, only=did)   # the other debits are recorded already, so there is no button left to press
     return {"ok": True}
 
 
@@ -1119,7 +1143,7 @@ def month_overview(month: str, c=Depends(conn)):
         """SELECT a.name AS name, SUM(t.amount) AS total, COUNT(*) AS n FROM transactions t JOIN accounts a ON a.key=t.paid_from
            WHERE t.month=? AND t.paid_from IS NOT NULL GROUP BY a.key ORDER BY a.sort""", (month,))]
     o["by_account_entries"] = [dict(r) for r in c.execute(
-        """SELECT t.id, t.description, t.amount, t.paid_from AS account_key, a.name AS account, i.name AS item,
+        """SELECT t.id, t.description, t.amount, t.paid_from AS account_key, a.name AS account, i.name AS item, t.item_id,
                   COALESCE(t.freq,'once') AS freq, t.day, t.txn_date AS date, t.anchor IS NOT NULL AS dated, t.paid_on IS NOT NULL AS paid
            FROM transactions t JOIN accounts a ON a.key=t.paid_from LEFT JOIN items i ON i.id=t.item_id
            WHERE t.month=? AND t.paid_from IS NOT NULL ORDER BY t.txn_date, t.id""", (month,))]

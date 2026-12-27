@@ -8,7 +8,7 @@ SPEND_SQL = "t.kind NOT IN ('payment','cashback')"
 
 def month_rows(c, month):
     return c.execute(f"""
-        SELECT t.id, t.amount, t.one_off, t.description, t.txn_date, t.source, k.name AS card, i.id AS item_id, i.name AS item,
+        SELECT t.id, t.amount, t.one_off, t.description, t.txn_date, t.source, COALESCE(t.freq,'once') AS freq, k.name AS card, i.id AS item_id, i.name AS item,
                i.offsets, i.bump, i.income, s.name AS section, s.bucket, s.id AS section_id
         FROM transactions t LEFT JOIN items i ON i.id=t.item_id LEFT JOIN sections s ON s.id=i.section_id
         LEFT JOIN cards k ON k.id=t.card_id
@@ -49,7 +49,7 @@ def month_figures(c, month, skip_one_off=False, rows=None):
     return dict(income=income, needs=b["needs"], wants=b["wants"], savings=b["savings"], unused=unused, legacy=False)
 
 
-def month_summary(c, month):
+def month_summary(c, month, current_month=""):
     rows = month_rows(c, month)
     secs = {}
     for s in c.execute("SELECT id,name,bucket,sort FROM sections ORDER BY sort"):
@@ -75,7 +75,18 @@ def month_summary(c, month):
             out.append(s)
     figs = month_figures(c, month, rows=rows)
     incomes = {r["name"]: r["amount"] for r in c.execute("SELECT name,amount FROM incomes WHERE month=?", (month,))}
-    return dict(month=month, sections=out, cards=cards, buckets={k: figs[k] for k in ("needs", "wants", "savings")},
+    loose = [dict(id=r["id"], description=r["description"], amount=r["amount"], date=r["txn_date"], source=r["source"], freq=r["freq"])
+             for r in rows if r["section_id"] is None]
+    loose_debits = [dict(r) for r in c.execute("""SELECT d.id, d.name, COALESCE(m.amount, d.amount) AS amount FROM bank_debits d
+        LEFT JOIN debit_month m ON m.debit_id=d.id AND m.month=? WHERE d.active=1 AND d.item_id IS NULL ORDER BY d.name""", (month,))]
+    # A bank debit added after the month's debits were recorded is on Payments due but not yet in Spending.
+    unrecorded = []
+    if month >= current_month and any(r["source"] == "bank" for r in rows):
+        unrecorded = [dict(r) for r in c.execute("""SELECT d.id, d.name, COALESCE(m.amount, d.amount) AS amount FROM bank_debits d
+            LEFT JOIN debit_month m ON m.debit_id=d.id AND m.month=? WHERE d.active=1 AND d.item_id IS NOT NULL
+            AND NOT EXISTS (SELECT 1 FROM transactions t JOIN cards k ON k.id=t.card_id WHERE t.month=? AND k.kind='bank'
+                            AND t.item_id=d.item_id AND t.source IN ('bank','sheet')) ORDER BY d.name""", (month, month))]
+    return dict(month=month, unrecorded_debits=unrecorded, uncategorized=loose, uncategorized_debits=loose_debits, sections=out, cards=cards, buckets={k: figs[k] for k in ("needs", "wants", "savings")},
                 figures=figs, incomes=incomes)
 
 
@@ -262,7 +273,7 @@ def month_overview(c, settings, month):
     keys = {a["key"] for a in accts}
     ck = cards_key(settings, keys)
     debits = []
-    for d in c.execute("""SELECT d.id, d.name, d.amount, d.day_of_month, d.account FROM bank_debits d WHERE d.active=1
+    for d in c.execute("""SELECT d.id, d.name, d.amount, d.day_of_month, d.account, d.item_id FROM bank_debits d WHERE d.active=1
                           ORDER BY COALESCE(d.day_of_month,99), d.name""").fetchall():
         d = dict(d)
         d["base_amount"] = d["amount"]
@@ -279,6 +290,11 @@ def month_overview(c, settings, month):
     for d in debits:
         if not d["paid"]:
             out_by[d["account_key"]] += d["amount"]
+    # Entries typed in under Spending with a bank account chosen leave that account too, until they are ticked as paid.
+    for t in c.execute("""SELECT paid_from, SUM(amount) AS amt FROM transactions WHERE month=? AND paid_from IS NOT NULL AND paid_on IS NULL
+                          AND amount>0 GROUP BY paid_from""", (month,)).fetchall():
+        k = t["paid_from"] if t["paid_from"] in keys else ck
+        out_by[k] = out_by.get(k, 0) + t["amt"]
     accounts = []
     for a in accts:
         k, flt = a["key"], int(a["float"] or 0)
