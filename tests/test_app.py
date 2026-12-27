@@ -981,3 +981,16 @@ def test_every_month_moves_in_enough_for_what_leaves_each_account(client):
         assert acc["joint"]["outflow"] == 40000 and acc["kirk_chequing"]["outflow"] == 37000, m
         for a in (acc["joint"], acc["kirk_chequing"]):   # after moving in and paying everything, the account sits at its float or above
             assert a["balance"] + a["move_in"] - a["outflow"] >= a["float"], m
+
+
+def test_accounts_follow_the_order_you_choose(client):
+    login(client)
+    legacy_accounts()
+    keys = [a["key"] for a in client.get("/api/accounts").json()]
+    want = keys[::-1]
+    assert client.put("/api/accounts/order", json={"keys": want}).status_code == 200
+    assert [a["key"] for a in client.get("/api/lookups").json()["accounts"]] == want
+    assert [a["key"] for a in client.get("/api/months/2026-12/overview").json()["accounts"]] == want
+    assert client.put("/api/accounts/order", json={"keys": want[1:]}).status_code == 400
+    new = client.post("/api/accounts", json={"name": "Holiday"}).json()["key"]
+    assert [a["key"] for a in client.get("/api/accounts").json()] == want + [new]

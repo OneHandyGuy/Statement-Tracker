@@ -89,7 +89,7 @@ function pickCategory(currentId, hint, prefill) {
   return new Promise(resolve => {
     const dlg = document.createElement('dialog'); dlg.className = 'picker';
     const secOpts = '<option value="">Choose a section…</option>' + L.sections.map(x => `<option value="${x.id}">${esc(x.name)} (${esc(bucketName(x.bucket))})</option>`).join('');
-    dlg.innerHTML = `<h2 style="margin:0 0 4px">Choose a category</h2>${hint ? `<p class="small muted" style="margin:0 0 8px">${esc(hint)}</p>` : ''}
+    dlg.innerHTML = `<h2 style="margin:0 0 4px">Choose a category</h2>${hint ? `<p class="small muted" style="margin:0 0 8px">${esc(hint)}</p>` : ''}${currentId ? `<p class="small" id="pnow" style="margin:0 0 8px">Now under <strong>${esc(itemWhere(currentId))}</strong></p>` : ''}
       <input type="search" id="pq" placeholder="Search categories…" aria-label="Search categories" autocomplete="off" style="width:100%">
       <div class="plist" id="plist"></div>
       <div class="newbox"><strong class="small">Not there? Add a new category</strong>
@@ -151,7 +151,7 @@ function pickCategory(currentId, hint, prefill) {
 const bucketName = b => ({needs: 'Needs', wants: 'Wants', savings: 'Savings', moneyback: 'Money back'})[b] || b;
 const wherePath = (bucket, section, item) => [bucketName(bucket), section, item].join(' › ');
 function itemWhere(id) { const i = L.items.find(x => x.id === id), s = i && L.sections.find(x => x.id === i.section_id); return s ? wherePath(s.bucket, s.name, i.name) : ''; }
-const catBtn = (act, id, item, desc, month) => `<button type="button" class="btn sm pick duecat${item ? '' : ' empty'}" data-act="${act}" data-id="${id}" data-cur="${item || ''}" data-desc="${esc(desc)}" data-norule="1" data-month="${esc(month || '')}" aria-label="Category for ${esc(desc)}"><span>${item ? esc(itemWhere(item)) : 'Choose a category…'}</span><span aria-hidden="true">▾</span></button>`;
+const catBtn = (act, id, item, desc, month) => `<button type="button" class="btn sm pick duecat${item ? '' : ' empty'}" data-act="${act}" data-id="${id}" data-cur="${item || ''}" data-desc="${esc(desc)}" data-norule="1" data-month="${esc(month || '')}"${item ? ` title="${esc(itemWhere(item))}"` : ''} aria-label="Category for ${esc(desc)}"><span>${item ? esc(itemLabel(item)) : 'Choose a category…'}</span><span aria-hidden="true">▾</span></button>`;
 function itemLabel(id) { const i = L.items.find(x => x.id === id); return i ? `${i.name}` : ''; }
 
 // ---------------------------------------------------------------- login / routing
@@ -541,6 +541,58 @@ async function monthDetail(m, d) {
    ${secs}`;
 }
 
+// ---------------------------------------------------------------- drag to put accounts in order
+const acctKeys = () => [...document.querySelectorAll('#acctlist > [data-acct]')].map(x => x.dataset.acct);
+async function saveAcctOrder() {
+  const keys = acctKeys();
+  if (keys.join() === L.accounts.map(a => a.key).join()) return;
+  try {
+    await api('/api/accounts/order', {method: 'PUT', json: {keys}});
+    L.accounts.sort((a, b) => keys.indexOf(a.key) - keys.indexOf(b.key));
+    // the lists already on the page follow too, without redrawing, so nothing half-typed is lost
+    document.querySelectorAll('#main select[data-f=acct], #cardsfrom').forEach(sel => { const v = sel.value; [...sel.options].sort((a, b) => keys.indexOf(a.value) - keys.indexOf(b.value)).forEach(o => sel.append(o)); sel.value = v; });
+    toast('Order saved.');
+  } catch (err) { toast(err.message); viewSetup(); }
+}
+document.addEventListener('pointerdown', e => {
+  const h = e.target.closest('#acctlist .drag'); if (!h || e.button) return;
+  e.preventDefault(); h.focus({preventScroll: true});
+  const row = h.closest('[data-acct]'), list = row.parentNode, was = acctKeys();
+  let y = e.clientY, shift = 0, live = true;
+  const grab = y - row.getBoundingClientRect().top;
+  row.classList.add('dragging');
+  const place = () => {      // the neighbours move around the held row, which itself never leaves the page, so a finger keeps its grip
+    const box = list.getBoundingClientRect(), top = Math.max(box.top, Math.min(box.bottom - row.offsetHeight, y - grab)), end = top + row.offsetHeight;
+    for (let n; (n = row.nextElementSibling) && end > n.getBoundingClientRect().top + n.offsetHeight / 2;) list.insertBefore(n, row);
+    for (let p; (p = row.previousElementSibling) && top < p.getBoundingClientRect().top + p.offsetHeight / 2;) row.after(p);
+    shift = top - (row.getBoundingClientRect().top - shift);
+    row.style.transform = `translateY(${shift}px)`;
+  };
+  const tick = () => {       // near the top or bottom of the screen, scroll along
+    if (!live) return;
+    const v = y < 80 ? -8 : y > window.innerHeight - 130 ? 8 : 0, r = list.getBoundingClientRect();
+    if ((v < 0 && r.top < 80) || (v > 0 && r.bottom > window.innerHeight - 130)) { window.scrollBy(0, v); place(); }
+    requestAnimationFrame(tick);
+  };
+  const move = ev => { if (ev.pointerId === e.pointerId) { y = ev.clientY; place(); } };
+  const stop = ev => {
+    if (ev.pointerId !== e.pointerId) return;
+    live = false; row.classList.remove('dragging'); row.style.transform = '';
+    document.removeEventListener('pointermove', move); document.removeEventListener('pointerup', stop); document.removeEventListener('pointercancel', stop);
+    if (ev.type === 'pointercancel') was.forEach(k => list.append(list.querySelector(`[data-acct="${k}"]`)));
+    else saveAcctOrder();
+  };
+  document.addEventListener('pointermove', move); document.addEventListener('pointerup', stop); document.addEventListener('pointercancel', stop);
+  requestAnimationFrame(tick);
+});
+document.addEventListener('keydown', e => {
+  const h = e.target.closest && e.target.closest('#acctlist .drag'); if (!h || !['ArrowUp', 'ArrowDown'].includes(e.key)) return;
+  e.preventDefault();
+  const row = h.closest('[data-acct]'), o = e.key === 'ArrowUp' ? row.previousElementSibling : row.nextElementSibling; if (!o) return;
+  if (e.key === 'ArrowUp') row.after(o); else row.before(o);
+  saveAcctOrder();
+});
+
 // ---------------------------------------------------------------- setup
 function viewAccount() {
   $('#main').innerHTML = `<h1>Account settings</h1><p class="muted">Signed in as ${esc(ME.user)}.</p>
@@ -606,7 +658,7 @@ async function viewSetup() {
       <div class="field sm jw" hidden><label>Access</label><select name="can_edit" aria-label="Access">${canOpts(true)}</select></div>
       <button class="btn sm primary">Add person</button></form></div>`;
   }
-  const acctRows = L.accounts.map(a => `<div class="rowline" data-acct="${a.key}"><div class="field"><label>Account name</label><input data-f="aname" value="${esc(a.name)}" maxlength="30"></div>
+  const acctRows = L.accounts.map(a => `<div class="rowline" data-acct="${a.key}"><button type="button" class="drag" aria-label="Move ${esc(a.name)}. Drag, or use the up and down arrow keys." title="Drag to move"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 5.5h14M3 10h14M3 14.5h14" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button><div class="field"><label>Account name</label><input data-f="aname" value="${esc(a.name)}" maxlength="30"></div>
      <div class="field sm"><label>Float</label><span class="mi"><i>$</i><input data-f="afloat" value="${dollars(a.float || 0)}" inputmode="decimal" size="8" aria-label="Float for ${esc(a.name)}"></span></div>
      <div class="row"><button class="btn sm" data-act="acct-save" data-key="${a.key}">Save</button><button class="btn sm danger" data-act="acct-del" data-key="${a.key}" data-name="${esc(a.name)}">Remove</button></div></div>`).join('');
   const T = (k, n) => `<button type="button" class="stab ${SETUPTAB === k ? 'on' : ''}" role="tab" aria-selected="${SETUPTAB === k}" data-act="stab" data-tab="${k}">${n}</button>`;
@@ -631,8 +683,8 @@ async function viewSetup() {
    <div class="field"><label for="s5">One-off expenses</label><select id="s5" data-s="exclude_one_offs"><option value="0" ${st.exclude_one_offs !== '1' ? 'selected' : ''}>Count them (higher target)</option><option value="1" ${st.exclude_one_offs === '1' ? 'selected' : ''}>Leave out ones I flag</option></select></div>
    <button class="btn primary" data-act="settings-save" style="align-self:flex-end">Save</button></div>
    <p class="small muted">Target = (average monthly needs + the insurance increase on House and Car Insurance) × months to keep aside.</p></div>
-  <div class="card"><h2>Bank accounts and cash floats</h2><p class="muted small">The float is the least each account keeps. Home works out how much to move in so nothing drops below it once the cards and bank debits are paid. Removing an account only hides it from now on; its past balances stay.</p>
-   ${acctRows}
+  <div class="card"><h2>Bank accounts and cash floats</h2><p class="muted small">The float is the least each account keeps. Home works out how much to move in so nothing drops below it once the cards and bank debits are paid. Removing an account only hides it from now on; its past balances stay. Drag the three lines beside an account to put them in the order you want; every list of accounts follows it.</p>
+   <div id="acctlist">${acctRows}</div>
    <form class="rowline new" data-act="acct-add"><div class="field"><label>New account</label><input name="name" placeholder="e.g. Savings" required maxlength="30"></div><div class="field sm"><label>Float</label><span class="mi"><i>$</i><input name="float" inputmode="decimal" placeholder="0.00" size="8"></span></div><button class="btn sm primary">Add account</button></form>
    <div class="field" style="margin-top:14px;max-width:300px"><label for="cardsfrom">Credit cards are paid from</label><select id="cardsfrom" data-act="cards-from">${L.accounts.map(a => `<option value="${a.key}" ${a.key === ST.cards_account ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select></div></div>
   <div class="card"><h2>E-transfer people</h2><p class="muted small">People who send you e-transfers. Each gets a box on the Income tab. Removing someone only hides their box; amounts already entered stay.</p>

@@ -849,6 +849,20 @@ def add_account(body: AccountIn, c=Depends(conn)):
     return {"key": key}
 
 
+class AccountOrder(BaseModel):
+    keys: list[str]
+
+
+@app.put("/api/accounts/order", dependencies=auth)
+def order_accounts(body: AccountOrder, c=Depends(conn)):
+    """The order you want your accounts in. Every list of accounts follows it."""
+    if sorted(body.keys) != sorted(a["key"] for a in db.accounts(c)):
+        raise HTTPException(400, "Your accounts have changed. Reload the page and try again.")
+    for n, key in enumerate(body.keys):
+        c.execute("UPDATE accounts SET sort=? WHERE key=?", (n, key))
+    return {"ok": True}
+
+
 @app.patch("/api/accounts/{key}", dependencies=auth)
 def edit_account(key: str, body: AccountIn, c=Depends(conn)):
     if not c.execute("SELECT 1 FROM accounts WHERE key=? AND active=1", (key,)).fetchone():
